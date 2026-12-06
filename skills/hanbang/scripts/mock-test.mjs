@@ -807,8 +807,8 @@ await t("tables are created on first request (no migration step) and match schem
   const got = fresh.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name).sort();
   assert.deepEqual(got, want);
 });
-await t("opening the worker address goes to setup", async () => {
-  const r = await call("/"); assert.equal(r.status, 302); assert.match(r.headers.get("location"), /\/admin$/);
+await t("opening the worker address goes to the chat room", async () => {
+  const r = await call("/"); assert.equal(r.status, 302); assert.match(r.headers.get("location"), /\/admin\/room$/);
 });
 await t("setup page sign-in with the password chosen at deploy; wrong ones are limited", async () => {
   const page = await call("/admin", { headers: { "accept-language": "ko-KR" } });
@@ -846,5 +846,67 @@ await t("without a SELF binding, AI turns chain through ctx.exports (one invocat
   for (let i = 0; i < 20 && waits.length; i++) await Promise.all(waits.splice(0));
   assert.ok(loops >= 1, "loopback used"); assert.ok(aiCalls.length >= 2);
   if (keep) env.SELF = keep;
+});
+// ---- v0.8: web chat room (phones: add to home screen) ----
+let ownerCk, ownerCsrf;
+await t("web room: owner signs in with the password and lands in the room", async () => {
+  const r = await call("/admin/password", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ pw: "adminkey12345", lang: "ko", next: "/admin/room" }) });
+  assert.equal(r.status, 303); assert.equal(r.headers.get("location"), "/admin/room");
+  ownerCk = r.headers.get("set-cookie").split(";")[0];
+  const h = await (await call("/admin/room", { headers: { cookie: ownerCk } })).text();
+  assert.match(h, /한방 채팅방/); assert.match(h, /rel="manifest"/); assert.match(h, /apple-mobile-web-app-capable/);
+  ownerCsrf = h.match(/"csrf":"([0-9a-f]+)"/)[1];
+});
+const roomPost = (path, b, ck = ownerCk, cs = ownerCsrf) => call(path, { method: "POST", headers: { origin: O, "content-type": "application/json", cookie: ck, "x-csrf": cs }, body: JSON.stringify(b || {}) });
+await t("web room: not signed in → sign-in page that returns to the room", async () => {
+  const r = await call("/admin/room"); assert.equal(r.status, 401); assert.match(await r.text(), /name="next" value="\/admin\/room"/);
+});
+await t("web room: calling an AI by name answers in the room; plain chat calls nobody", async () => {
+  aiCalls.length = 0;
+  const a = await (await roomPost("/admin/room/send", { text: "hello room" })).json(); assert.deepEqual(a.called, []); assert.equal(aiCalls.length, 0);
+  const b = await (await roomPost("/admin/room/send", { text: "claude, 안녕" })).json(); assert.deepEqual(b.called, ["Claude"]); assert.equal(aiCalls.length, 1);
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  const texts = m.msgs.map((x) => x.source + ":" + x.text);
+  assert.ok(texts.includes("tg:claude, 안녕")); assert.ok(texts.some((x) => x.startsWith("ai:") && x.includes("클로드 답변")));
+  const after = await (await roomPost("/admin/room/msgs", { since: m.msgs[m.msgs.length - 1].id })).json(); assert.equal(after.msgs.length, 0);
+});
+await t("web room: no CSRF token or other site → refused", async () => {
+  assert.equal((await roomPost("/admin/room/send", { text: "x" }, ownerCk, "bad")).status, 403);
+  assert.equal((await call("/admin/room/send", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json", cookie: ownerCk, "x-csrf": ownerCsrf }, body: "{}" })).status, 403);
+});
+let invLink, guestCk, guestCsrf;
+await t("web room: owner invites a person; the link works on their phone and in the home-screen app", async () => {
+  const r = await (await roomPost("/admin/room/invite", { name: "Mina" })).json();
+  invLink = r.link; assert.match(invLink, /\/admin\/join\?t=/);
+  const tok = invLink.split("t=")[1];
+  const j = await call(new URL(invLink).pathname + new URL(invLink).search);
+  assert.equal(j.status, 302); assert.match(j.headers.get("location"), /\/admin\/room\?t=/);
+  guestCk = j.headers.get("set-cookie").split(";")[0];
+  const h = await (await call("/admin/room?t=" + tok, { headers: { cookie: guestCk } })).text();
+  assert.match(h, new RegExp("manifest.webmanifest\\?t=" + tok)); assert.doesNotMatch(h, /id="inv"/);
+  guestCsrf = h.match(/"csrf":"([0-9a-f]+)"/)[1];
+  const man = await (await call("/admin/room/manifest.webmanifest?t=" + tok)).json();
+  assert.equal(man.display, "standalone"); assert.equal(man.start_url, "/admin/join?t=" + tok);
+  const j2 = await call(new URL(invLink).pathname + new URL(invLink).search); assert.equal(j2.status, 302, "reusable for the home-screen app");
+});
+await t("web room: guest chats under their name, cannot invite", async () => {
+  aiCalls.length = 0;
+  await roomPost("/admin/room/send", { text: "gemini, 반가워요" }, guestCk, guestCsrf);
+  assert.equal(aiCalls.length, 1);
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 }, guestCk, guestCsrf)).json();
+  assert.ok(m.msgs.some((x) => x.who === "Mina" && x.text === "gemini, 반가워요"));
+  assert.equal((await roomPost("/admin/room/invite", { name: "x" }, guestCk, guestCsrf)).status, 403);
+});
+await t("web room: owner revokes → link and devices stop working", async () => {
+  await roomPost("/admin/room/revoke", { name: "Mina" });
+  assert.equal((await call("/admin/room", { headers: { cookie: guestCk } })).status, 401);
+  assert.equal((await call(new URL(invLink).pathname + new URL(invLink).search)).status, 403);
+});
+await t("web room: spending guards apply (daily limit)", async () => {
+  const keep = getS("cfg:DAILY_AI_CALLS");
+  db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('cfg:DAILY_AI_CALLS', '1')").run(); aiCalls.length = 0;
+  await roomPost("/admin/room/send", { text: "claude, 또" });
+  assert.equal(aiCalls.length, 0);
+  if (keep === undefined) db.prepare("DELETE FROM settings WHERE k = 'cfg:DAILY_AI_CALLS'").run(); else db.prepare("UPDATE settings SET v = ? WHERE k = 'cfg:DAILY_AI_CALLS'").run(keep);
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);

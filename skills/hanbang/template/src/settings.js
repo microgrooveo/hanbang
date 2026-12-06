@@ -87,7 +87,7 @@ export async function createLoginLink(env, origin, lang) {
   return `${origin}/admin/login?t=${t}`;
 }
 
-async function session(env, req) {
+export async function session(env, req) {
   const m = (req.headers.get("cookie") || "").match(/(?:^|;\s*)air_s=([A-Za-z0-9_-]+)/);
   if (!m) return null;
   const row = await env.DB.prepare("SELECT lang, exp FROM sessions WHERE token_hash = ? AND kind = 'session'").bind(await sha256(m[1])).first();
@@ -608,12 +608,13 @@ const SIGNIN_TXT = {
   ja: { h: "Hanbang にログイン", p: "Hanbang をデプロイしたときに決めた設定パスワードを入力してください。", pw: "設定パスワード", go: "ログイン", alt: "または Telegram でボットに1対1で /settings を送り、届いたリンクを開いてください。", bad: "パスワードが違います。", weak: "設定パスワードが短すぎる(8文字未満)ため、ログインをオフにしています。直し方: Cloudflare ダッシュボード → Workers & Pages → {w} → Settings → Variables and Secrets → ADMIN_KEY → Edit → 8文字以上のパスワード → Deploy。その後このページを再読み込みしてください。", many: "試行回数が多すぎます。1時間後に再度試すか、Telegram の /settings を使ってください。", none: "設定パスワードがまだありません。Cloudflare ダッシュボード → Workers & Pages → {w} → Settings → Variables and Secrets → Add → 種類 Secret、名前 ADMIN_KEY、値は8文字以上のパスワード → Deploy。その後このページを再読み込みしてください。後で変えないでください(保存したキーはこのパスワードで保護されます)。" },
 };
 function pickLang(req) { const a = (req.headers.get("accept-language") || "").toLowerCase(); return a.startsWith("ko") ? "ko" : a.startsWith("ja") ? "ja" : "en"; }
-function signInPage(req, env, errKey, status, lang) {
+export function signInFor(req, env, next) { return signInPage(req, env, "", 401, "", next); }
+function signInPage(req, env, errKey, status, lang, next) {
   const l = SIGNIN_TXT[lang] ? lang : pickLang(req), t = SIGNIN_TXT[l];
   const pwOk = String(env.ADMIN_KEY || "").length >= MIN_PW;
   const worker = new URL(req.url).hostname.split(".")[0];
   const form = pwOk
-    ? `<form method="post" action="/admin/password"><label>${t.pw}<br><input name="pw" type="password" autocomplete="current-password" required autofocus style="width:100%;font:16px system-ui;padding:11px;border:1px solid #ccc;border-radius:10px;margin:6px 0 12px"></label><input type="hidden" name="lang" value="${l}"><button style="font:16px system-ui;padding:11px 20px;border:0;border-radius:10px;background:#5b3fd6;color:#fff">${t.go}</button></form>${errKey ? `<p style="color:#c0392b">${t[errKey]}</p>` : ""}<p style="color:#888;font-size:14px">${t.alt}</p>`
+    ? `<form method="post" action="/admin/password"><label>${t.pw}<br><input name="pw" type="password" autocomplete="current-password" required autofocus style="width:100%;font:16px system-ui;padding:11px;border:1px solid #ccc;border-radius:10px;margin:6px 0 12px"></label><input type="hidden" name="lang" value="${l}"><input type="hidden" name="next" value="${/^\/admin(\/room)?$/.test(next || "") ? next : "/admin"}"><button style="font:16px system-ui;padding:11px 20px;border:0;border-radius:10px;background:#5b3fd6;color:#fff">${t.go}</button></form>${errKey ? `<p style="color:#c0392b">${t[errKey]}</p>` : ""}<p style="color:#888;font-size:14px">${t.alt}</p>`
     : `<p style="background:#fff4e5;padding:12px;border-radius:10px">${(env.ADMIN_KEY ? t.weak : t.none).replace(/\{w\}/g, worker)}</p>`;
   return new Response(`<!doctype html><html lang="${l}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t.h}</title><body style="font:16px/1.6 system-ui;max-width:460px;margin:48px auto;padding:0 18px">${avatarSvg("app", 64)}<h1 style="font-size:24px">${t.h}</h1><p>${t.p}</p>${form}</body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC, "content-security-policy": SEC["content-security-policy"].replace("form-action 'none'", "form-action 'self'") } });
@@ -634,7 +635,8 @@ async function passwordLogin(req, env, url) {
   const s = rand(24);
   await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)").bind(await sha256(s), lang, now() + SESSION_TTL).run();
   await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'login_ok', '', ?)").bind(now()).run();
-  return new Response(null, { status: 303, headers: { location: "/admin", "cache-control": "no-store",
+  const next = /^\/admin(\/room)?$/.test(String(f.get("next") || "")) ? String(f.get("next")) : "/admin";
+  return new Response(null, { status: 303, headers: { location: next, "cache-control": "no-store",
     "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}` } });
 }
 // Compare hashes so the time taken does not depend on how much of the password was right.

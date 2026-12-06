@@ -39,7 +39,8 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS secrets ( k TEXT PRIMARY KEY, iv TEXT NOT NULL, ct TEXT NOT NULL, hint TEXT, updated_at INTEGER NOT NULL )",
   "CREATE TABLE IF NOT EXISTS sessions ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en', exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )",
   "CREATE TABLE IF NOT EXISTS usage ( day TEXT NOT NULL, provider TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider) )",
-  "CREATE TABLE IF NOT EXISTS seen_events ( id TEXT PRIMARY KEY, ts INTEGER NOT NULL )"
+  "CREATE TABLE IF NOT EXISTS seen_events ( id TEXT PRIMARY KEY, ts INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS people ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )"
   ];
 let schemaReady = false;
 export async function ensureSchema(env, force = false) {
@@ -77,7 +78,7 @@ export function chunk(t, n) {
 }
 
 // Chat ids: Telegram keeps its numeric id; Discord channels are "dc:<id>", LINE groups/rooms/users are "ln:<id>".
-export function platformOf(chatId) { const c = String(chatId); return c.startsWith("dc:") ? "dc" : c.startsWith("ln:") ? "ln" : "tg"; }
+export function platformOf(chatId) { const c = String(chatId); return c.startsWith("dc:") ? "dc" : c.startsWith("ln:") ? "ln" : c.startsWith("wb:") ? "wb" : "tg"; }
 // Owner and claim settings per platform (Telegram keeps its original names).
 export const ownerKey = (pf) => (pf === "tg" ? "owner_id" : `owner_${pf}`);
 export const claimKey = (pf) => (pf === "tg" ? "claim_hash" : `claim_${pf}_hash`);

@@ -13,11 +13,12 @@
 //   POST /a/<key>/log                 {"action","detail"} → audit log (write role)
 //   POST /mcp                         MCP JSON-RPC; key in "Authorization: Bearer <key>" or ?k=
 
-import { withConfig, handleAdmin, createLoginLink, invalidateConfig, testField } from "./settings.js";
+import { withConfig, handleAdmin, createLoginLink, invalidateConfig, testField, signInFor } from "./settings.js";
+import { handleRoom } from "./room.js";
 import { CATALOG, activeAIs, preferredModel } from "./ais.js";
 import { personaLine } from "./avatars.js";
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 const TG_MAX = 4000;
 const MAX_PENDING = 20;
 
@@ -37,11 +38,12 @@ export default {
     try {
       const url = new URL(req.url);
       await ensureSchema(env);
-      if (url.pathname === "/" && req.method === "GET") return Response.redirect(`${url.origin}/admin`, 302); // a fresh install opens straight to setup
-      if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return await handleAdmin(req, env, url);
+      if (url.pathname === "/" && req.method === "GET") return Response.redirect(`${url.origin}/admin/room`, 302); // the address opens the chat room (sign-in first)
       let cfg = await withConfig(env);
       // Without a SELF service binding (one-click installs), chain AI turns through the loopback binding ctx.exports.
       if (!cfg.SELF && ctx && ctx.exports && ctx.exports.default) cfg = { ...cfg, SELF: ctx.exports.default };
+      if (url.pathname.startsWith("/admin/room") || url.pathname === "/admin/join") return await handleRoom(req, cfg, url, ctx, API, (r, next) => signInFor(r, env, next));
+      if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return await handleAdmin(req, env, url);
       return await route(req, cfg, ctx);
     } catch (e) {
       console.log("error", e && e.stack ? e.stack : String(e));
@@ -514,7 +516,7 @@ async function runAIs(env, chatId, providers, replyTo, lang, refs = "", step = {
     if (await overBudget(env, chatId)) { await say(env, chatId, s.budget); return; }
     if (await dailyLimitHit(env)) { await notifyOncePerDay(env, chatId, "budget_day", s.budget_day); return; }
     let answer;
-    await typing(env, chatId, p.bot);
+    await typing(env, chatId, p.bot, p.label);
     try {
       answer = await callProvider(env, p, await recentTranscript(env, chatId), lang, refs, step);
     } catch (e) {
@@ -970,15 +972,20 @@ async function tg(env, method, payload, token) {
   return res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
 }
 async function say(env, chatId, t, replyTo) { return (await sayLong(env, chatId, t, replyTo))[0]; }
-async function typing(env, chatId, bot) {
+async function typing(env, chatId, bot, label) {
   const pf = platformOf(chatId);
   if (pf === "tg") await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }, bot).catch(() => {});
   else if (pf === "dc") await PF.discordTyping(env, chatId.slice(3)).catch(() => {});
+  else if (pf === "wb") await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)").bind(`typing:${chatId}`, `${label || "AI"}|${now()}`).run();
 }
 async function sayLong(env, chatId, t, replyTo, token, rich, opts = {}) {
   const pf = platformOf(chatId);
   if (pf === "dc") return PF.discordSend(env, chatId.slice(3), t, opts);
   if (pf === "ln") return PF.lineQueue(env, chatId, t, opts);
+  if (pf === "wb") { // web room: AI answers are saved by the caller; notices are saved here
+    if (opts.sender) return [];
+    return [await saveMsg(env, chatId, "Hanbang", t, "sys", null)];
+  }
   const ids = [];
   for (const part of chunk(t, rich ? 3500 : TG_MAX)) {
     const payload = { chat_id: chatId, text: part, disable_web_page_preview: true };
