@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- **Slack.** One click creates a pre-filled Slack app; paste two values and connect. Each AI posts under its own name. Inviting the bot to a channel connects it. Approve buttons work in Slack.
+- **Faster.** The Worker runs next to the user again; only AI calls refused for their location go through a small US Durable Object. Gemini defaults to the fast flash-lite model and thinks "low" for chat.
+- **Web room.** Your message shows the moment you send it; answers are fetched quickly for 45 s after you send. A big "Turn on an AI" button when none is on; "Open chat room" on the setup page.
+- **Sign-in and invite links** keep their code in the path and survive link previews (opening shows a button).
+- **Clear notices** when you call an AI that is off; busy AI models are retried, then another model is tried.
+
 ## 0.8.0: web chat room (works on phones)
 - **Web room:** open your Hanbang address and chat with all your AIs in the browser. No Telegram, Discord or LINE needed. Same calling rules ("claude, …", "everyone, …"), leader mode and spending guards.
 - **Phones:** mobile-first layout; iPhone Safari → Share → Add to Home Screen, Android Chrome → Install app. Runs full screen like an app.

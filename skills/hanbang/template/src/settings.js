@@ -4,7 +4,7 @@
 
 import { CATALOG, CUSTOM_SLOTS, catalogFields, preferredModel } from "./ais.js";
 import { avatarSvg, ROLES, EXAMPLES } from "./avatars.js";
-import { activatePlatform, discordRegister } from "./platforms.js";
+import { activatePlatform, discordRegister, slackCreateUrl } from "./platforms.js";
 import { decideApproval, ownerKey, randomKey, aiFetch } from "./core.js";
 
 const ENC = new TextEncoder();
@@ -19,6 +19,9 @@ export const FIELDS = [
   { k: "GDRIVE_SA_JSON", kind: "secret", test: "drive", multiline: true },
   { k: "NOTION_SAVE_PAGE", kind: "plain", re: /^$|^(https:\/\/(www\.)?notion\.(so|site)\/\S+|[0-9a-fA-F-]{32,36})$/ },
   // chat apps
+  { k: "SLACK_BOT_TOKEN", kind: "secret", test: "slack" },
+  { k: "SLACK_SIGNING_SECRET", kind: "secret", test: "none" },
+  { k: "SLACK_LANG", kind: "plain", re: /^(en|ko|ja)$/ },
   { k: "TG_TOKEN", kind: "secret", test: "telegram" },
   { k: "DISCORD_APP_ID", kind: "plain", re: /^\d{5,25}$/ },
   { k: "DISCORD_PUBLIC_KEY", kind: "plain", re: /^[0-9a-fA-F]{64}$/ },
@@ -177,6 +180,7 @@ async function state(env) {
   const approvals = ((await env.DB.prepare("SELECT a.id, a.agent, a.action, a.created_at, c.title FROM approvals a LEFT JOIN chats c ON c.chat_id = a.chat_id WHERE a.status = 'pending' AND a.created_at > ? ORDER BY a.id DESC LIMIT 20").bind(now() - 86400).all()).results || []);
   const platforms = {
     tg: { on: !!cfg.TG_TOKEN, bot: await get("bot_username"), owner: !!(await get(ownerKey("tg"))) },
+    sk: { on: !!(cfg.SLACK_BOT_TOKEN && cfg.SLACK_SIGNING_SECRET), owner: !!(await get(ownerKey("sk"))), create: (await get("origin")) ? slackCreateUrl(await get("origin")) : "" },
     dc: { on: !!(cfg.DISCORD_APP_ID && cfg.DISCORD_PUBLIC_KEY && cfg.DISCORD_BOT_TOKEN), owner: !!(await get(ownerKey("dc"))) },
     ln: { on: !!(cfg.LINE_CHANNEL_SECRET && cfg.LINE_CHANNEL_TOKEN), owner: !!(await get(ownerKey("ln"))) },
   };
@@ -281,6 +285,11 @@ export async function testField(env, k, value, baseOverride) {
         return { ok: true, models: [], info: "key accepted; this service does not list models, type the model name" };
       }
     }
+    if (f.test === "slack") {
+      const d = await get("https://slack.com/api/auth.test", { authorization: `Bearer ${v}` });
+      if (!d.ok) return { ok: false, error: `Slack: ${d.error || "invalid token"}` };
+      return { ok: true, info: `${d.user || ""} · ${d.team || ""}` };
+    }
     if (f.test === "discord") {
       const d = await get("https://discord.com/api/v10/users/@me", { authorization: `Bot ${v}` });
       return { ok: true, info: d.username || "OK" };
@@ -348,6 +357,7 @@ const TXT = {
     save_page: "AI 답변을 저장할 노션 페이지 주소 (비우면 연결된 첫 페이지)",
     f_tgtok: "봇 토큰 (@BotFather 가 준 것)", tg_ok: "텔레그램 연결됨:", tg_claim: "텔레그램 열기 → 시작(Start) 누르기", tg_claim_p: "1) 이 버튼을 누르고 텔레그램에서 시작(Start)을 누르면 주인으로 등록돼요:", tg_group: "그룹에 봇 넣기", tg_group_p: "2) 이 버튼으로 AI를 쓸 그룹을 고르면 그룹이 바로 연결돼요(/bind 필요 없음):", tg_privacy: "⚠️ 봇이 그룹의 일반 메시지를 못 읽는 설정이에요. @BotFather → /setprivacy → 내 봇 → Disable 을 누른 뒤 그룹에 봇을 넣으세요(이미 넣었다면 내보냈다 다시 넣기).",
     activate: "연결하기", connected: "연결됨", not_linked: "설정됨, 주인 연결 전", not_set: "설정 안 됨", open: "열기",
+    sk_create: "Slack 앱 만들기 (자동 설정)", f_sktok: "Bot User OAuth Token (xoxb-…)", f_sksec: "Signing Secret", sk_ok: "Slack 연결 완료:", sk_claim_p: "Slack에서 Hanbang 앱에게 1:1 메시지로 이걸 보내면 주인으로 등록돼요:", sk_invite_p: "그다음 쓰고 싶은 채널에서 이렇게 보내면 자동으로 연결돼요:",
     dc_paste: "이 주소를 Developer Portal → General Information → Interactions Endpoint URL에 붙이고 Save Changes:", dc_invite: "그다음 봇을 서버에 추가:",
     ln_done: "웹훅을 설정했어요:", claim_then: "이걸 보내서 주인으로 연결하세요(디스코드: 아무 채널, 라인: 봇과 1:1 대화):", owner_ok: "주인이 이미 연결돼 있어요. ✓",
     s3_dc: "채널에서 /hanbang action:bind → /ask text:안녕 to:Everyone", s3_ln: "봇을 그룹에 초대 → /bind → \"클로드, 안녕\" 또는 \"다들 …\"",
@@ -389,6 +399,7 @@ const TXT = {
     save_page: "Notion page to save AI answers under (empty = the first connected page)",
     f_tgtok: "Bot token (from @BotFather)", tg_ok: "Telegram connected:", tg_claim: "Open Telegram → press Start", tg_claim_p: "1) Tap this and press Start in Telegram to become the owner:", tg_group: "Add the bot to a group", tg_group_p: "2) Pick the group for your AIs with this button; it connects by itself (no /bind needed):", tg_privacy: "⚠️ The bot cannot read normal group messages yet. In @BotFather: /setprivacy → your bot → Disable, then add the bot to the group (remove and re-add it if it is already there).",
     activate: "Connect", connected: "connected", not_linked: "set up, owner not linked yet", not_set: "not set up", open: "open",
+    sk_create: "Create the Slack app (pre-filled)", f_sktok: "Bot User OAuth Token (xoxb-…)", f_sksec: "Signing Secret", sk_ok: "Slack connected:", sk_claim_p: "In Slack, send this to the Hanbang app in a direct message to become the owner:", sk_invite_p: "Then, in the channel you want, send this and it connects by itself:",
     dc_paste: "Paste this into Developer Portal → General Information → Interactions Endpoint URL → Save Changes:", dc_invite: "Then add the bot to your server:",
     ln_done: "Webhook set for", claim_then: "Link yourself as owner by sending this (Discord: in any channel; LINE: in a 1:1 chat with the bot):", owner_ok: "Owner already linked. ✓",
     s3_dc: "in the channel: /hanbang action:bind, then /ask text:hello to:Everyone", s3_ln: "invite the bot to the group, send /bind, then \"claude, hello\" or \"everyone, …\"",
@@ -430,6 +441,7 @@ const TXT = {
     save_page: "AIの回答を保存する Notion ページのURL(空欄なら接続済みの最初のページ)",
     f_tgtok: "ボットトークン(@BotFather から)", tg_ok: "Telegram 接続済み:", tg_claim: "Telegram を開く → 開始(Start)を押す", tg_claim_p: "1) これを押して Telegram で開始(Start)を押すとオーナーになります:", tg_group: "ボットをグループに追加", tg_group_p: "2) このボタンでAIを使うグループを選ぶと自動で接続されます(/bind 不要):", tg_privacy: "⚠️ ボットがグループの普通のメッセージをまだ読めません。@BotFather → /setprivacy → 自分のボット → Disable を押してからグループに追加してください(追加済みなら一度外して追加し直す)。",
     activate: "接続する", connected: "接続済み", not_linked: "設定済み・オーナー未接続", not_set: "未設定", open: "開く",
+    sk_create: "Slack アプリを作る(自動設定)", f_sktok: "Bot User OAuth Token (xoxb-…)", f_sksec: "Signing Secret", sk_ok: "Slack に接続しました:", sk_claim_p: "Slack で Hanbang アプリに1対1でこれを送るとオーナーになります:", sk_invite_p: "次に使いたいチャンネルでこれを送ると自動で接続されます:",
     dc_paste: "これを Developer Portal → General Information → Interactions Endpoint URL に貼って Save Changes:", dc_invite: "次にボットをサーバーに追加:",
     ln_done: "Webhook を設定しました:", claim_then: "これを送ってオーナーとして接続してください(Discord: どのチャンネルでも、LINE: ボットとの1対1トーク):", owner_ok: "オーナーは接続済みです。✓",
     s3_dc: "チャンネルで /hanbang action:bind → /ask text:こんにちは to:Everyone", s3_ln: "ボットをグループに招待 → /bind → 「claude、こんにちは」や「みんな、…」",
@@ -442,6 +454,9 @@ const TXT = {
 };
 
 const APP_CARDS = {
+  sk: { en: ["Press \"Create the Slack app\" below → pick your workspace → Next → Create (everything is filled in for you)", "Press Install to Workspace → Allow", "OAuth & Permissions: copy the Bot User OAuth Token (xoxb-…) below. Basic Information: copy the Signing Secret below", "Press Connect, then send the claim message it shows to the Hanbang app in a direct message", "In any channel, type /invite @Hanbang: it connects by itself. Talk normally: \"claude, …\" or \"everyone, …\""],
+        ko: ["아래 \"Slack 앱 만들기\" → 워크스페이스 선택 → Next → Create (설정은 다 채워져 있어요)", "Install to Workspace → 허용", "OAuth & Permissions 의 Bot User OAuth Token(xoxb-…)과 Basic Information 의 Signing Secret 을 아래에 붙여넣기", "연결하기 → 나온 claim 메시지를 Slack에서 Hanbang 앱에게 1:1로 보내기", "쓰고 싶은 채널에서 /invite @Hanbang → 자동 연결. 평소처럼 \"claude, …\" \"everyone, …\" 라고 말하면 돼요"],
+        ja: ["下の「Slack アプリを作る」→ ワークスペースを選ぶ → Next → Create(設定は入力済み)", "Install to Workspace → 許可", "OAuth & Permissions の Bot User OAuth Token(xoxb-…)と Basic Information の Signing Secret を下に貼る", "接続する → 表示された claim メッセージを Slack で Hanbang アプリに1対1で送る", "使いたいチャンネルで /invite @Hanbang → 自動で接続。「claude, …」「everyone, …」と普通に話せます"] },
   tg: { en: ["In Telegram, open @BotFather → /newbot → type a name, then a username ending in \"bot\" → copy the token it sends", "Paste the token below → Connect", "Press \"Open Telegram → press Start\": you become the owner", "Press \"Add the bot to a group\" and pick a group: it connects by itself"],
         ko: ["텔레그램에서 @BotFather → /newbot → 이름 입력 → 끝이 bot 인 아이디 입력 → 받은 토큰 복사", "아래에 토큰 붙여 넣기 → 연결하기", "\"텔레그램 열기 → 시작\" 버튼을 누르면 주인으로 등록돼요", "\"그룹에 봇 넣기\" 버튼으로 그룹을 고르면 자동으로 연결돼요"],
         ja: ["Telegram で @BotFather → /newbot → 名前を入力 → 末尾が bot のユーザー名を入力 → 届いたトークンをコピー", "下にトークンを貼る → 接続する", "「Telegram を開く → 開始」を押すとオーナーになります", "「ボットをグループに追加」でグループを選ぶと自動で接続されます"] },
@@ -552,12 +567,13 @@ const badge=a=>a.kind==="app"?'<span class="tag">'+esc(a.steps[a.steps.length-1]
 function card(a){return '<button class="ai'+(on(a)?" sel":"")+'" data-id="'+a.id+'">'+a.svg+"<div><b>"+esc(a.label)+'</b><span class="nick">'+esc(a.maker)+'</span><div class="role">'+esc(a.role)+"</div>"+badge(a)+(a.ex?'<span class="tag ex">▶ '+T.ex_btn+"</span>":"")+"</div></button>"}
 function render(){const P=$("#panel");
 if(step===0){const PFS=S.platforms;P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.apps_h+'</h2><p class="mut">'+T.apps_p+"</p>"+
-pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[["TG_TOKEN",T.f_tgtok,"secret"]])+
+pfCard("sk","Slack",PFS.sk,"",[["SLACK_BOT_TOKEN",T.f_sktok,"secret"],["SLACK_SIGNING_SECRET",T.f_sksec,"secret"]])+pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[["TG_TOKEN",T.f_tgtok,"secret"]])+
 pfCard("dc","Discord",PFS.dc,"",[["DISCORD_APP_ID",T.f_app,"plain"],["DISCORD_PUBLIC_KEY",T.f_pub,"plain"],["DISCORD_BOT_TOKEN",T.f_bot,"secret"]])+
-pfCard("ln","LINE",PFS.ln,"",[["LINE_CHANNEL_SECRET",T.f_lsec,"secret"],["LINE_CHANNEL_TOKEN",T.f_ltok,"secret"]])+
+(PFS.ln.on?pfCard("ln","LINE",PFS.ln,"",[["LINE_CHANNEL_SECRET",T.f_lsec,"secret"],["LINE_CHANNEL_TOKEN",T.f_ltok,"secret"]]):"")+
 '<div class="row" style="margin-top:14px"><button class="pri" id="g2">'+T.s1_go+"</button></div>";$("#g2").onclick=()=>go(1);wire(P);
 for(const b of P.querySelectorAll("[data-act]"))b.onclick=async()=>{const pf=b.dataset.act,o=$("#act-"+pf);o.innerHTML=T.testing;const body={};for(const i of b.closest(".pf").querySelectorAll("input[id^=v-]"))if(i.value.trim())body[i.id.slice(2)]=i.value.trim();if(Object.keys(body).length){const sv=await api("/admin/save",body);if(sv.error){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+sv.error)+"</span>";return}S=sv.state}const r=await api("/admin/platform",{pf});if(!r.ok){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
 if(pf==="tg"){o.innerHTML="<p>"+T.tg_ok+" <b>"+esc(r.bot)+"</b></p>"+(r.claim_url?"<p>"+T.tg_claim_p+'</p><p><a class="btn pri" target="_blank" rel="noopener" href="'+esc(r.claim_url)+'">'+T.tg_claim+"</a></p>":"<p>"+T.owner_ok+"</p>")+"<p>"+T.tg_group_p+'</p><p><a class="btn" target="_blank" rel="noopener" href="'+esc(r.group_url)+'">'+T.tg_group+"</a></p>"+(r.privacy_ok?"":'<p class="r bad">'+esc(T.tg_privacy)+"</p>");$("#v-TG_TOKEN").value="";return}
+if(r.slack){o.innerHTML="<p>"+T.sk_ok+" <b>"+esc(r.bot)+"</b></p>"+(r.claim?"<p>"+T.sk_claim_p+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")+"<p>"+T.sk_invite_p+'</p><div class="once">/invite @Hanbang</div>';return}
 o.innerHTML=(r.interactions_url?"<p>"+T.dc_paste+'</p><div class="once">'+esc(r.interactions_url)+"</div><p style=margin-top:8px>"+T.dc_invite+' <a target="_blank" rel="noopener" href="'+esc(r.invite_url)+'">'+T.open+" ↗</a></p>":"")+(r.webhook_url?"<p>"+T.ln_done+(r.bot?" <b>"+esc(r.bot)+"</b>":"")+"</p>":"")+(r.claim?"<p>"+T.claim_then+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")}}
 if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details><div class="grid">'+D.ais.filter(a=>a.kind!=="app").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>"+guardBox();
 for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom);wire(P)}
@@ -574,7 +590,7 @@ for(const b of P.querySelectorAll("[data-rv]"))b.onclick=async()=>{const r=await
 const ag=$("#ag-go");if(ag)ag.onclick=async()=>{const r=await api("/admin/agent",{chat_id:$("#ag-chat").value,name:$("#ag-name").value,role:$("#ag-role").value});const o=$("#ag-out");if(r.error){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
 S=r.state;o.innerHTML="<p>"+T.agent_once+'</p><div class="once">'+esc(r.link)+'</div><p class="mut" style="margin-top:6px">MCP: '+esc(r.mcp)+" · Authorization: Bearer "+esc(r.key)+"</p>"}}}
 function pfCard(pf,name,st,extra,fields){const c=D.appCards[pf];const badge=st.owner?'<span class="tag ok">✓ '+T.connected+"</span>":st.on?'<span class="tag">'+T.not_linked+"</span>":'<span class="tag">'+T.not_set+"</span>";
-return '<div class="pf"><h3><span>'+name+" "+(extra?'<span class="mut" style="font-weight:400">'+extra+"</span>":"")+"</span>"+badge+'</h3><details'+(st.owner?"":" open")+'><summary>'+T.how+'</summary><ol class="steps">'+c.steps.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ol></details>"+
+return '<div class="pf"><h3><span>'+name+" "+(extra?'<span class="mut" style="font-weight:400">'+extra+"</span>":"")+"</span>"+badge+'</h3><details'+(st.owner?"":" open")+'><summary>'+T.how+'</summary><ol class="steps">'+c.steps.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ol></details>"+(st.create&&!st.owner?'<p><a class="btn pri" target="_blank" rel="noopener" href="'+esc(st.create)+'">'+T.sk_create+" ↗</a></p>":"")+
 fields.map(([k,l,kind])=>'<label>'+esc(l)+(F(k).set?' <span class="tag ok">✓ '+esc(F(k).hint||"")+"</span>":"")+'<input id="v-'+k+'" '+(kind==="secret"?'type="password" autocomplete="off"':'value="'+esc(F(k).value||"")+'"')+"></label>").join("")+
 (fields.length?'<div class="row"><button data-s="'+fields[0][0]+'" data-also="'+fields.slice(1).map(f=>f[0]).join(",")+'">'+T.save+'</button><button class="pri" data-act="'+pf+'">'+T.activate+'</button><span class="r" id="r-'+fields[0][0]+'"></span></div><div id="act-'+pf+'"></div>':"")+"</div>"}
 function guardBox(){const g=k=>F(k).value;const inp=(k,l)=>'<label>'+esc(l)+'<input id="v-'+k+'" inputmode="numeric" value="'+esc(g(k))+'"></label>';const sel=(k,l,opts)=>'<label>'+esc(l)+'<select id="v-'+k+'">'+opts.map(([v,t])=>'<option value="'+v+'"'+(g(k)===v?" selected":"")+">"+esc(t)+"</option>").join("")+"</select></label>";

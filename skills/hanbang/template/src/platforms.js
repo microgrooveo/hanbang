@@ -1,4 +1,4 @@
-// Discord and LINE for Hanbang. Telegram lives in worker.js.
+// Slack, Discord and LINE for Hanbang. Telegram lives in worker.js.
 //
 // Discord: HTTP interactions only (no gateway), so people talk to the AIs with slash commands:
 //   /ask text:<question> [to:<AI or everyone>]   and   /hanbang action:<bind|settings|log|…> [value]
@@ -343,5 +343,161 @@ export async function activatePlatform(env, pf, origin) {
     return { ok: true, webhook_url: `${origin}/line`, bot: info.ok ? `${info.d.displayName || ""} ${info.d.basicId || ""}`.trim() : "",
       claim: owner ? null : `/claim ${await newClaimCode(env, "ln")}` };
   }
+  if (pf === "sk") {
+    if (!env.SLACK_BOT_TOKEN || !env.SLACK_SIGNING_SECRET) return { ok: false, error: "Paste the Bot User OAuth Token and the Signing Secret first" };
+    const a = await sfetch(env, "auth.test", {});
+    if (!a.ok) return { ok: false, error: `Slack rejected the token (${a.error || "?"}). Copy the Bot User OAuth Token (xoxb-…) again.` };
+    await setSetting(env, "sk_bot_user", a.user_id);
+    const owner = await getSetting(env, ownerKey("sk"));
+    return { ok: true, bot: `${a.user || "Hanbang"} · ${a.team || ""}`.trim(), slack: true,
+      claim: owner ? null : `claim ${await newClaimCode(env, "sk")}` };
+  }
   return { ok: false, error: "unknown platform" };
+}
+
+// ---------- Slack ----------
+// Events API over HTTP (no socket): every message in a channel the bot is in arrives at /slack.
+// People talk normally ("claude, …", "everyone, …"). Commands start with "hanbang", e.g. "hanbang bind",
+// because Slack keeps "/…" for its own slash commands. Each AI posts under its own name (chat:write.customize).
+
+const SAPI = "https://slack.com/api";
+const SLACK_ICON = { claude: ":large_orange_diamond:", gemini: ":large_blue_diamond:", gpt: ":white_circle:", grok: ":black_circle:", deepseek: ":droplet:" };
+
+export function slackManifest(origin) {
+  return {
+    display_information: { name: "Hanbang", description: "All your AI assistants in one channel", background_color: "#5b3fd6" },
+    features: { bot_user: { display_name: "Hanbang", always_online: true } },
+    oauth_config: { scopes: { bot: ["app_mentions:read", "channels:history", "groups:history", "im:history", "mpim:history", "chat:write", "chat:write.customize", "users:read"] } },
+    settings: {
+      event_subscriptions: { request_url: `${origin}/slack`, bot_events: ["message.channels", "message.groups", "message.im", "message.mpim", "member_joined_channel"] },
+      interactivity: { is_enabled: true, request_url: `${origin}/slack` },
+      org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: false,
+    },
+  };
+}
+export function slackCreateUrl(origin) { return `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(slackManifest(origin)))}`; }
+
+async function slackVerify(req, body, secret) {
+  const ts = req.headers.get("x-slack-request-timestamp") || "";
+  const sig = req.headers.get("x-slack-signature") || "";
+  if (!secret || !ts || Math.abs(now() - Number(ts)) > 300) return false;
+  const key = await crypto.subtle.importKey("raw", ENC.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, ENC.encode(`v0:${ts}:${body}`)));
+  return safeEq(sig, "v0=" + [...mac].map((b) => b.toString(16).padStart(2, "0")).join(""));
+}
+async function sfetch(env, method, payload) {
+  const r = await fetch(`${SAPI}/${method}`, { method: "POST", headers: { authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(payload || {}) });
+  return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+}
+// Slack bold is *x*, not **x**; links stay as they are.
+function toSlack(md) { return String(md).replace(/\*\*([^*\n]+)\*\*/g, "*$1*").replace(/^#{1,6}\s+(.+)$/gm, "*$1*"); }
+export async function slackSend(env, channel, text, opts = {}) {
+  const ids = [];
+  const ai = opts.sender ? activeAIs(env).find((p) => opts.sender.startsWith(p.label)) : null;
+  for (const part of chunk(toSlack(text), 3500)) {
+    const payload = { channel, text: part, unfurl_links: false, unfurl_media: false, ...(opts.blocks && !ids.length ? { blocks: opts.blocks } : {}) };
+    if (opts.sender) { payload.username = opts.sender.slice(0, 80); payload.icon_emoji = (ai && SLACK_ICON[ai.id]) || ":robot_face:"; }
+    const r = await sfetch(env, "chat.postMessage", payload);
+    if (r.ok) ids.push(r.ts);
+  }
+  return ids;
+}
+export async function slackApprovalMessage(env, channel, id, s, agent, action) {
+  const text = s.apv_request({ id, agent, action });
+  await slackSend(env, channel, text, { blocks: [
+    { type: "section", text: { type: "mrkdwn", text: text.slice(0, 2900) } },
+    { type: "actions", elements: [
+      { type: "button", style: "primary", text: { type: "plain_text", text: s.apv_yes.slice(0, 70) }, action_id: "apv_y", value: String(id) },
+      { type: "button", style: "danger", text: { type: "plain_text", text: s.apv_no.slice(0, 70) }, action_id: "apv_n", value: String(id) },
+    ] },
+  ] });
+}
+async function slackName(env, uid) {
+  const k = `sk_name:${uid}`;
+  const c = await getSetting(env, k);
+  if (c) return c;
+  const r = await sfetch(env, "users.info", { user: uid });
+  const n = (r.ok && r.user && ((r.user.profile && (r.user.profile.display_name || r.user.profile.real_name)) || r.user.name)) || "user";
+  await setSetting(env, k, String(n).slice(0, 40));
+  return String(n).slice(0, 40);
+}
+const SLACK_CMD = { help: "help", whoami: "whoami", claim: "claim", bind: "bind", unbind: "unbind", settings: "settings", log: "log", lang: "lang", feedback: "feedback" };
+
+export async function handleSlack(req, env, ctx, api) {
+  const body = await req.text();
+  const ctype = req.headers.get("content-type") || "";
+  let j = null;
+  if (ctype.includes("application/json")) j = JSON.parse(body || "{}");
+  // Slack checks the address once when the app is created, before the signing secret is pasted in.
+  if (j && j.type === "url_verification") return new Response(String(j.challenge || ""), { headers: { "content-type": "text/plain" } });
+  if (!(await slackVerify(req, body, env.SLACK_SIGNING_SECRET))) return new Response("bad signature", { status: 401 });
+  if (req.headers.get("x-slack-retry-num")) return new Response("ok"); // already handled the first delivery
+
+  if (!j) { // interactivity: approve / reject buttons
+    const p = JSON.parse(new URLSearchParams(body).get("payload") || "{}");
+    const act = p.actions && p.actions[0];
+    if (p.type !== "block_actions" || !act || !/^apv_[yn]$/.test(act.action_id)) return new Response("");
+    const chatId = `sk:${(p.channel && p.channel.id) || ""}`;
+    const chat = await env.DB.prepare("SELECT lang FROM chats WHERE chat_id = ?").bind(chatId).first();
+    const s = L(chat ? chat.lang : "en");
+    const uid = (p.user && p.user.id) || "";
+    const say = (text, replace) => fetch(p.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, replace_original: !!replace, response_type: "ephemeral" }) });
+    if ((await getSetting(env, ownerKey("sk"))) !== uid) { ctx.waitUntil(say(s.apv_owner_only)); return new Response(""); }
+    const who = await slackName(env, uid);
+    const status = act.action_id === "apv_y" ? "approved" : "rejected";
+    const d = await decideApproval(env, act.value, status, who, chatId);
+    ctx.waitUntil(say(d.error ? s.apv_closed : `${s.apv_request({ id: d.a.id, agent: d.a.agent, action: d.a.action })}\n\n${s.apv_done({ status, by: who })}`, !d.error));
+    return new Response("");
+  }
+  if (j.type !== "event_callback" || !j.event) return new Response("ok");
+  if (j.event_id) {
+    const ins = await env.DB.prepare("INSERT OR IGNORE INTO seen_events (id, ts) VALUES (?, ?)").bind(`sk:${j.event_id}`, now()).run();
+    if (ins.meta && ins.meta.changes === 0) return new Response("ok");
+  }
+  ctx.waitUntil(slackEvent(env, ctx, api, j.event).catch((e) => console.log("slack event", e && e.message)));
+  return new Response("ok"); // answer within Slack's 3 seconds; the work goes on in the background
+}
+
+async function slackEvent(env, ctx, api, ev) {
+  const me = await getSetting(env, "sk_bot_user");
+  const chatId = `sk:${ev.channel}`;
+  const chat = await env.DB.prepare("SELECT chat_id, lang, data_on FROM chats WHERE chat_id = ?").bind(chatId).first();
+  const lang = chat ? chat.lang : (env.SLACK_LANG || "en");
+  const s = L(lang);
+  const owner = await getSetting(env, ownerKey("sk"));
+  // The owner invites the bot into a channel → it connects by itself. Anyone else → the owner is asked.
+  if (ev.type === "member_joined_channel") {
+    if (ev.user !== me || chat) return;
+    if (owner && ev.inviter === owner) {
+      await env.DB.prepare("INSERT OR REPLACE INTO chats (chat_id, title, bound_at, lang) VALUES (?, ?, ?, ?)").bind(chatId, "Slack", now(), lang).run();
+      await audit(env, chatId, "owner", "bind", "Slack (invited by owner)");
+      await slackSend(env, ev.channel, s.bound(activeAIs(env).map((x) => x.label).join(", ")));
+    } else await slackSend(env, ev.channel, s.sk_bind_hint);
+    return;
+  }
+  if (ev.type !== "message" || ev.subtype || ev.bot_id || !ev.user || ev.user === me) return;
+  const text = String(ev.text || "").replace(/<@[A-Z0-9]+>\s*/g, "").trim();
+  if (!text) return;
+  const isPrivate = ev.channel_type === "im";
+  const cm = text.match(/^(?:hanbang|한방)[\s,:]+([a-z_]+)(?:\s+([\s\S]*))?$/i) || (isPrivate ? text.match(/^(claim)\s+(\S+)$/i) : null);
+  if (cm && SLACK_CMD[cm[1].toLowerCase()] || (cm && /^data$/i.test(cm[1]))) {
+    let action = SLACK_CMD[cm[1].toLowerCase()], value = (cm[2] || "").trim();
+    if (/^data$/i.test(cm[1])) action = /^on/i.test(value) ? "data_on" : "data_off";
+    const who = await slackName(env, ev.user);
+    const r = await commonCommand(env, "sk", action, value, { lang, userId: ev.user, who, chatId, chat, title: "Slack", isPrivate });
+    if (r.private && !isPrivate) await sfetch(env, "chat.postEphemeral", { channel: ev.channel, user: ev.user, text: toSlack(r.text) });
+    else await slackSend(env, ev.channel, r.text);
+    return;
+  }
+  if (!chat) return; // closed by default
+  const who = await slackName(env, ev.user);
+  await saveMsg(env, chatId, who, text, "tg", null);
+  if (api.isSaveRequest(text)) { await slackSend(env, ev.channel, await api.saveToNotion(env, chatId, owner === ev.user, lang)); return; }
+  const called = api.whoIsCalled(env, text);
+  if (!called.length) {
+    const off = api.offCalled(env, text);
+    if (off.length) await slackSend(env, ev.channel, off[0] === "*" ? s.no_ai : s.off_ai.replace("{n}", off.join(", ")));
+    return;
+  }
+  await api.startRun(env, chatId, called, null, lang, { body: text, isOwner: owner === ev.user, dataOn: !!chat.data_on, who, userKey: `sk:${ev.user}` });
 }

@@ -18,7 +18,7 @@ import { handleRoom } from "./room.js";
 import { CATALOG, activeAIs, preferredModel } from "./ais.js";
 import { personaLine } from "./avatars.js";
 
-export const VERSION = "0.8.0";
+export const VERSION = "0.9.0";
 const TG_MAX = 4000;
 const MAX_PENDING = 20;
 
@@ -74,6 +74,7 @@ async function route(req, env, ctx) {
   if (p === "/tg" && req.method === "POST") return telegramWebhook(req, env, ctx);
   if (p === "/discord" && req.method === "POST") return PF.handleDiscord(req, env, ctx, API);
   if (p === "/line" && req.method === "POST") return PF.handleLine(req, env, ctx, API);
+  if (p === "/slack" && req.method === "POST") return PF.handleSlack(req, env, ctx, API);
   if (p === "/mcp") return mcp(req, env, url);
   if (p === "/internal/run" && req.method === "POST") return internalRun(req, env, ctx);
 
@@ -775,6 +776,8 @@ async function requestApproval(env, agent, action) {
       reply_markup: { inline_keyboard: [[{ text: s.apv_yes, callback_data: `apv:${id}:y` }, { text: s.apv_no, callback_data: `apv:${id}:n` }]] },
     });
     if (sent && sent.ok) await env.DB.prepare("UPDATE approvals SET tg_msg_id = ? WHERE id = ?").bind(sent.result.message_id, id).run();
+  } else if (pf === "sk") {
+    await PF.slackApprovalMessage(env, agent.chat_id.slice(3), id, s, agent.name, a);
   } else if (pf === "dc") {
     await PF.discordApprovalMessage(env, agent.chat_id.slice(3), id, s, agent.name, a);
   } else {
@@ -1065,6 +1068,7 @@ async function typing(env, chatId, bot, label) {
 }
 async function sayLong(env, chatId, t, replyTo, token, rich, opts = {}) {
   const pf = platformOf(chatId);
+  if (pf === "sk") return PF.slackSend(env, chatId.slice(3), t, opts);
   if (pf === "dc") return PF.discordSend(env, chatId.slice(3), t, opts);
   if (pf === "ln") return PF.lineQueue(env, chatId, t, opts);
   if (pf === "wb") { // web room: AI answers are saved by the caller; notices are saved here

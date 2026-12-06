@@ -1,6 +1,6 @@
 {
   "name": "hanbang",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "private": true,
   "description": "People and many AIs in one Telegram, Discord or LINE group. Self-hosted on your own free Cloudflare account.",
   "license": "MIT",

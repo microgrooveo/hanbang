@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-Say **"claude, …"**, **"gemini, …"**, **"gpt, …"** or **"everyone, …"** in a Telegram, Discord or LINE group, and those AIs answer in turn, each building on the last answer. You can plug in your own agents (Claude Code, Codex, your bots), let the AIs read **your own Notion and Google Drive**, and keep risky actions behind an **approve button**.
+Say **"claude, …"**, **"gemini, …"**, **"gpt, …"** or **"everyone, …"** in a Slack channel, a Discord or Telegram group, or your own web chat room (works like an app on your phone), and those AIs answer in turn, each building on the last answer. You can plug in your own agents (Claude Code, Codex, your bots), let the AIs read **your own Notion and Google Drive**, and keep risky actions behind an **approve button**.
 
 Everything runs on **your own** free Cloudflare account with **your own** API keys. There is no middle server and no account with us.
 
@@ -16,12 +16,11 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and a 
 2. **Make up a setup password** in the `ADMIN_KEY` box. Use 8 or more characters and write it down. You type it to open your setup page. Do not change it later, because it also locks the API keys you save.
 3. **Press "Create and deploy"** and wait about 2 minutes. When it is done, open the address it shows (`https://hanbang.<your-name>.workers.dev`).
 4. **Sign in** with your setup password. From here the page walks you through everything:
-   - **Telegram:** in Telegram, message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token. Paste it on the page → **Connect** → **Open Telegram → Start**. You are now the owner.
    - **AIs:** pick one or two AIs and paste their API keys. Each card says where to get the key. Gemini has a free tier.
-   - **Group:** press **Add the bot to a group** and pick a group. It connects by itself.
-5. In the group, say **"gemini, hi"**. 🎉
-
-Discord and LINE are connected on the same page.
+   - **Web room:** press **Open chat room** at the top. It works right away, on your computer or phone (Share → Add to Home Screen). Invite people with a link.
+   - **Slack (optional):** press **Create the Slack app**. Everything is filled in for you: pick your workspace → Create → Install. Paste the two values it gives you → **Connect**, send the bot the claim message, then `/invite @Hanbang` in a channel.
+   - **Telegram or Discord (optional):** same page, step by step.
+5. Say **"gemini, hi"**. 🎉
 
 ## Or install with Claude Code
 
@@ -32,7 +31,7 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 | | |
 |---|---|
 | AI characters | Claude, Gemini, GPT, DeepSeek, Grok, Mistral, Kimi, Qwen, Solar, Perplexity, plus 2 custom OpenAI-compatible slots |
-| Chat apps | Telegram, Discord (slash commands), LINE (free replies only) |
+| Chat apps | Web room (phone app via Add to Home Screen), Slack, Telegram, Discord (slash commands). LINE also works. |
 | Leader mode | with 3+ AIs, one splits the work and writes the conclusion |
 | Your data | Notion and Google Drive, read only: only what you share, only for the owner, only in groups with `/data on` |
 | Agents | private link or MCP, read or write access, approval buttons, activity log |
@@ -77,6 +76,6 @@ rm -rf ~/hanbang-src && git clone --depth 1 https://github.com/microgrooveo/hanb
 
 ## Disclaimer
 
-Hanbang is free software provided "as is", without warranty (see [LICENSE](LICENSE)). You run it on your own accounts. You are responsible for your API keys, for the costs that AI companies bill you, for following each AI company's and chat app's terms, and for telling the people in your groups that their messages are sent to AI services. Hanbang is not affiliated with Anthropic, Google, OpenAI, Telegram, Discord, LINE or any other company named here.
+Hanbang is free software provided "as is", without warranty (see [LICENSE](LICENSE)). You run it on your own accounts. You are responsible for your API keys, for the costs that AI companies bill you, for following each AI company's and chat app's terms, and for telling the people in your groups that their messages are sent to AI services. Hanbang is not affiliated with Anthropic, Google, OpenAI, Slack, Telegram, Discord, LINE or any other company named here.
 
-Developers: `npm test` runs the offline test suite (fake Telegram, Discord, LINE, AI, Notion and Google APIs).
+Developers: `npm test` runs the offline test suite (fake Slack, Telegram, Discord, LINE, AI, Notion and Google APIs).

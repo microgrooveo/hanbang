@@ -78,7 +78,7 @@ export function chunk(t, n) {
 }
 
 // Chat ids: Telegram keeps its numeric id; Discord channels are "dc:<id>", LINE groups/rooms/users are "ln:<id>".
-export function platformOf(chatId) { const c = String(chatId); return c.startsWith("dc:") ? "dc" : c.startsWith("ln:") ? "ln" : c.startsWith("wb:") ? "wb" : "tg"; }
+export function platformOf(chatId) { const c = String(chatId); return c.startsWith("sk:") ? "sk" : c.startsWith("dc:") ? "dc" : c.startsWith("ln:") ? "ln" : c.startsWith("wb:") ? "wb" : "tg"; }
 // Owner and claim settings per platform (Telegram keeps its original names).
 export const ownerKey = (pf) => (pf === "tg" ? "owner_id" : `owner_${pf}`);
 export const claimKey = (pf) => (pf === "tg" ? "claim_hash" : `claim_${pf}_hash`);

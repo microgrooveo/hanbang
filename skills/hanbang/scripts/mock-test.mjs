@@ -35,7 +35,7 @@ const D1 = {
   },  async batch(list) { return Promise.all(list.map((st) => st.run())); },
 };
 
-const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = [];
+const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = []; const slackCalls = [];
 let tgMsgId = 1000; let failBotToken = null;
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 globalThis.fetch = async (u, opt = {}) => {
@@ -62,6 +62,13 @@ globalThis.fetch = async (u, opt = {}) => {
     assert.equal(opt.headers.authorization, "Bearer gtok");
     if (u.includes("/export")) return new Response("드라이브 예산안: 300만원");
     return ok({ files: [{ id: "f1", name: "예산안", mimeType: "application/vnd.google-apps.document", webViewLink: "https://docs.google.com/d/f1" }, { id: "f2", name: "사진.png", mimeType: "image/png" }] });
+  }
+  if (u.startsWith("https://slack.com/api/")) {
+    const m = u.split("/").pop(); slackCalls.push([m, body, opt.headers]);
+    if (m === "auth.test") return ok(opt.headers.authorization === "Bearer xoxb-bad" ? { ok: false, error: "invalid_auth" } : { ok: true, user_id: "UBOT", user: "hanbang", team: "Acme" });
+    if (m === "users.info") return ok({ ok: true, user: { name: "sam", profile: { display_name: "Sam" } } });
+    if (m === "chat.postMessage") return ok({ ok: true, ts: String(++tgMsgId) });
+    return ok({ ok: true });
   }
   if (u.startsWith("https://discord.com/api/v10/")) {
     discordCalls.push([opt.method || "GET", u.replace("https://discord.com/api/v10", ""), body, opt.headers]);
@@ -980,5 +987,40 @@ await t("Gemini default is the fast flash-lite model", async () => {
   const a = await import(root + "/template/src/ais.js");
   assert.equal(a.preferredModel("gemini", ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest"]), "gemini-3.5-flash-lite");
   assert.equal(a.preferredModel("gemini", ["gemini-2.5-flash", "gemini-2.5-pro"]), "gemini-2.5-flash");
+});
+await t("Slack: signed events only; owner claims in a DM, inviting the bot connects the channel, AIs answer under their own name", async () => {
+  env.SLACK_BOT_TOKEN = "xoxb-test"; env.SLACK_SIGNING_SECRET = "sksecret"; settingsMod.invalidateConfig();
+  const sign = async (b, ts = Math.floor(Date.now() / 1000)) => { const key = await crypto.subtle.importKey("raw", new TextEncoder().encode("sksecret"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]); const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v0:${ts}:${b}`))); return { "x-slack-request-timestamp": String(ts), "x-slack-signature": "v0=" + [...mac].map((x) => x.toString(16).padStart(2, "0")).join(""), "content-type": "application/json" }; };
+  const sk = async (obj) => { const b = JSON.stringify(obj); return call("/slack", { method: "POST", headers: await sign(b), body: b }); };
+  let r = await call("/slack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "url_verification", challenge: "abc" }) });
+  assert.equal(await r.text(), "abc", "Slack's address check passes before the secret is saved");
+  r = await call("/slack", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ type: "event_callback", event_id: "X", event: { type: "message", channel: "C9", user: "U9", text: "claude, hi" } }) });
+  assert.equal(r.status, 401, "unsigned events are refused");
+  const a = await (await adm2("/admin/platform", { pf: "sk" })).json();
+  assert.ok(a.ok && a.slack && /^claim \S+/.test(a.claim), JSON.stringify(a));
+  await sk({ type: "event_callback", event_id: "E1", event: { type: "message", channel: "D1", channel_type: "im", user: "UOWN", text: a.claim } });
+  assert.equal(db.prepare("SELECT v FROM settings WHERE k = 'owner_sk'").get().v, "UOWN");
+  await sk({ type: "event_callback", event_id: "E2", event: { type: "member_joined_channel", channel: "C1", user: "UBOT", inviter: "UOWN" } });
+  assert.ok(db.prepare("SELECT 1 AS x FROM chats WHERE chat_id = 'sk:C1'").get(), "owner's invite connects the channel");
+  db.prepare("DELETE FROM usage").run(); db.prepare("DELETE FROM settings WHERE k LIKE 'cfg:DAILY_AI_CALLS' OR k LIKE 'cfg:ROUNDS_PER_USER_10MIN'").run(); settingsMod.invalidateConfig();
+  slackCalls.length = 0; aiCalls.length = 0;
+  await sk({ type: "event_callback", event_id: "E3", event: { type: "message", channel: "C1", channel_type: "channel", user: "UOWN", text: "claude, hi" } });
+  assert.equal(aiCalls.length, 1);
+  assert.ok(slackCalls.some((c) => c[0] === "chat.postMessage" && c[1].username === "Claude" && c[1].text.includes("클로드 답변")), "Claude answers under its own name");
+  await sk({ type: "event_callback", event_id: "E3", event: { type: "message", channel: "C1", user: "UOWN", text: "claude, hi" } });
+  assert.equal(aiCalls.length, 1, "a repeated delivery is ignored");
+  await sk({ type: "event_callback", event_id: "E4", event: { type: "message", channel: "C2", user: "UOWN", text: "claude, hi" } });
+  assert.equal(aiCalls.length, 1, "channels that were not connected stay closed");
+  await sk({ type: "event_callback", event_id: "E5", event: { type: "message", channel: "C1", user: "UBOT", bot_id: "B1", text: "claude, loop?" } });
+  assert.equal(aiCalls.length, 1, "the bot's own posts never call an AI");
+  const bad = await (await adm2("/admin/test", { k: "SLACK_BOT_TOKEN", v: "xoxb-bad" })).json();
+  assert.equal(bad.ok, false);
+  delete env.SLACK_BOT_TOKEN; delete env.SLACK_SIGNING_SECRET; settingsMod.invalidateConfig();
+});
+await t("setup and room pages: their script parses (no broken buttons)", async () => {
+  for (const [p, ck] of [["/admin", cookie2], ["/admin/room", cookie2]]) {
+    const h = await (await call(p, { headers: { cookie: ck } })).text();
+    for (const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1]);
+  }
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);
