@@ -18,6 +18,7 @@ import { handleRoom } from "./room.js";
 import { CATALOG, activeAIs, preferredModel } from "./ais.js";
 import { personaLine } from "./avatars.js";
 
+let savedOrigin = "";
 export const VERSION = "0.9.0";
 const TG_MAX = 4000;
 const MAX_PENDING = 20;
@@ -43,6 +44,11 @@ export default {
       let cfg = await withConfig(env);
       // Without a SELF service binding (one-click installs), chain AI turns through the loopback binding ctx.exports.
       if (!cfg.SELF && ctx && ctx.exports && ctx.exports.default) cfg = { ...cfg, SELF: ctx.exports.default };
+      // Remember this install's address (sign-in links, the Slack app manifest): button installs never run /setup.
+      if (url.pathname.startsWith("/admin") && req.method === "GET" && savedOrigin !== url.origin) {
+        if ((await getSetting(env, "origin")) !== url.origin) await setSetting(env, "origin", url.origin);
+        savedOrigin = url.origin;
+      }
       if (url.pathname.startsWith("/admin/room") || url.pathname === "/admin/join" || url.pathname.startsWith("/admin/join/")) return await handleRoom(req, cfg, url, ctx, API, (r, next) => signInFor(r, env, next));
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return await handleAdmin(req, env, url);
       return await route(req, cfg, ctx);
