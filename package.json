@@ -5,7 +5,6 @@
   "description": "People and many AIs in one Telegram, Discord or LINE group. Self-hosted on your own free Cloudflare account.",
   "license": "MIT",
   "scripts": {
-    "deploy": "wrangler deploy",
     "test": "node --no-warnings skills/hanbang/scripts/mock-test.mjs"
   },
   "cloudflare": {
