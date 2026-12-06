@@ -52,7 +52,7 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
   // inside the installed app (iPhone home-screen apps do not share Safari's cookies).
   if (p === "/admin/room/manifest.webmanifest") {
     const t = url.searchParams.get("t");
-    const start = t && /^[A-Za-z0-9_-]{20,80}$/.test(t) ? `/admin/join?t=${t}` : "/admin/room";
+    const start = t && /^[A-Za-z0-9_-]{20,80}$/.test(t) ? `/admin/join/${t}` : "/admin/room";
     return new Response(JSON.stringify({
       name: "Hanbang", short_name: "Hanbang", start_url: start, scope: "/admin/", display: "standalone",
       background_color: "#f7f6f3", theme_color: "#5b3fd6", icons: [{ src: "/admin/room/icon-180.png", sizes: "180x180", type: "image/png" }, { src: "/admin/room/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }, { src: "/admin/room/icon.svg", sizes: "any", type: "image/svg+xml" }],
@@ -63,8 +63,8 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
   if (pm) return new Response(iconPng(pm[1]), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
 
   // Opening an invite link: becomes a guest session (cookie) for this browser or home-screen app.
-  if (p === "/admin/join" && req.method === "GET") {
-    const t = url.searchParams.get("t") || "";
+  if ((p === "/admin/join" || p.startsWith("/admin/join/")) && req.method === "GET") {
+    const t = p.startsWith("/admin/join/") ? p.slice(12) : url.searchParams.get("t") || "";
     const inv = /^[A-Za-z0-9_-]{20,80}$/.test(t) ? await env.DB.prepare("SELECT name, chat_id, exp, used FROM people WHERE token_hash = ? AND kind = 'invite'").bind(await sha256(t)).first() : null;
     const l = pickLang(req);
     if (!inv || inv.used || inv.exp < now()) return html(page(l, `<p style="padding:24px">${TX[l].denied}</p>`, ""), 403);
@@ -125,7 +125,7 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
     const t = randomKey(24);
     await env.DB.prepare("INSERT INTO people (token_hash, kind, chat_id, name, exp, used) VALUES (?, 'invite', ?, ?, ?, 0)").bind(await sha256(t), ROOM, name, now() + GUEST_TTL).run();
     await audit(env, ROOM, "owner", "room_invite", name);
-    return json({ link: `${url.origin}/admin/join?t=${t}` });
+    return json({ link: `${url.origin}/admin/join/${t}` }); // token in the path: some apps drop "?…" from links
   }
   if (p === "/admin/room/people") {
     const r = await env.DB.prepare("SELECT name, exp FROM people WHERE chat_id = ? AND kind = 'invite' AND used = 0 AND exp > ? ORDER BY exp DESC").bind(ROOM, now()).all();

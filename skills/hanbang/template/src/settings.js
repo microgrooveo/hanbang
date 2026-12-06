@@ -85,7 +85,7 @@ export async function createLoginLink(env, origin, lang) {
   await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'login', ?, ?, 0)")
     .bind(await sha256(t), ["en", "ja", "ko"].includes(lang) ? lang : "en", now() + LOGIN_TTL).run();
   await env.DB.prepare("DELETE FROM sessions WHERE exp < ?").bind(now() - 86400).run();
-  return `${origin}/admin/login?t=${t}`;
+  return `${origin}/admin/login/${t}`; // token in the path: some apps drop "?…" when a link is copied or tapped
 }
 
 export async function session(env, req) {
@@ -102,8 +102,9 @@ export async function handleAdmin(req, env, url) {
   const p = url.pathname.replace(/\/+$/, "");
   // Opening the link only shows a button; pressing it (POST) uses the link up. Link previews in chat apps
   // and mail scanners open links on their own, so a GET must never spend a one-time link.
-  if (p === "/admin/login" && req.method === "GET") {
-    const t = url.searchParams.get("t") || "";
+  if ((p === "/admin/login" || p.startsWith("/admin/login/")) && req.method === "GET") {
+    const t = p.startsWith("/admin/login/") ? p.slice(13) : url.searchParams.get("t") || "";
+    if (!t) return signInPage(req, env, "", 401);
     const row = await env.DB.prepare("SELECT lang, exp, used FROM sessions WHERE token_hash = ? AND kind = 'login'").bind(await sha256(t)).first();
     if (!row || row.used || row.exp < now()) return notice("expired", 403);
     return confirmLoginPage(row.lang, t);

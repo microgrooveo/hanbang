@@ -42,7 +42,7 @@ export default {
       let cfg = await withConfig(env);
       // Without a SELF service binding (one-click installs), chain AI turns through the loopback binding ctx.exports.
       if (!cfg.SELF && ctx && ctx.exports && ctx.exports.default) cfg = { ...cfg, SELF: ctx.exports.default };
-      if (url.pathname.startsWith("/admin/room") || url.pathname === "/admin/join") return await handleRoom(req, cfg, url, ctx, API, (r, next) => signInFor(r, env, next));
+      if (url.pathname.startsWith("/admin/room") || url.pathname === "/admin/join" || url.pathname.startsWith("/admin/join/")) return await handleRoom(req, cfg, url, ctx, API, (r, next) => signInFor(r, env, next));
       if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return await handleAdmin(req, env, url);
       return await route(req, cfg, ctx);
     } catch (e) {

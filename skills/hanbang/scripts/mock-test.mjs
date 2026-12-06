@@ -346,15 +346,17 @@ const adm = (path, b, extra = {}) => call(path, { method: "POST", headers: { ori
 await t("/settings: non-owner refused; owner gets a 1:1 link, group gets a notice only", async () => {
   await upd(GROUP2, OTHER, "/settings"); assert.match(last(), /owner|주인/i);
   await upd(GROUP2, OWNER, "/settings");
-  const dm = [...sent].reverse().find((x) => x.chat_id === String(OWNER) && /\/admin\/login\?t=/.test(x.text));
+  const dm = [...sent].reverse().find((x) => x.chat_id === String(OWNER) && /\/admin\/login\/[\w-]+/.test(x.text));
   assert.ok(dm); assert.ok(!sent.some((x) => x.chat_id === String(GROUP2) && /admin\/login/.test(x.text)));
-  globalThis.__login = dm.text.match(/\/admin\/login\?t=[\w-]+/)[0];
+  globalThis.__login = dm.text.match(/\/admin\/login\/[\w-]+/)[0];
 });
 await t("admin needs sign-in; login link works once and sets a secure cookie", async () => {
   assert.equal((await call("/admin")).status, 401);
   const g1 = await call(globalThis.__login); assert.equal(g1.status, 200); assert.ok(!g1.headers.get("set-cookie"));
   const g2 = await call(globalThis.__login); assert.equal(g2.status, 200, "a link preview (GET) must not use up the link");
-  const tok = globalThis.__login.split("t=")[1];
+  const tok = globalThis.__login.split("/").pop();
+  assert.equal((await call("/admin/login?t=" + tok)).status, 200, "old ?t= links still open");
+  const bare = await call("/admin/login"); assert.equal(bare.status, 401); assert.match(await bare.text(), /<form/, "a link without its code shows the password sign-in");
   assert.equal((await call("/admin/login", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: tok }) })).status, 403);
   const r = await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: tok }) });
   assert.equal(r.status, 303);
@@ -421,7 +423,7 @@ await t("clearing a page key removes it; /health lists AIs; logout ends session"
 let cookie2, csrf2;
 {
   const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
-  const lr = await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: new URL(r.settings_link).searchParams.get("t") }) });
+  const lr = await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: new URL(r.settings_link).pathname.split("/").pop() }) });
   cookie2 = lr.headers.get("set-cookie").split(";")[0];
   csrf2 = (await (await call("/admin", { headers: { cookie: cookie2 } })).text()).match(/"csrf":"([0-9a-f]+)"/)[1];
 }
@@ -697,7 +699,7 @@ await t("setup page: agent link shown once, revocable; bad names refused", async
 await t("install without Telegram: /setup still gives a setup link", async () => {
   const tok = env.TG_TOKEN; delete env.TG_TOKEN;
   const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
-  assert.equal(r.telegram, "off"); assert.match(r.settings_link, /\/admin\/login\?t=/);
+  assert.equal(r.telegram, "off"); assert.match(r.settings_link, /\/admin\/login\/[\w-]{20,}$/);
   env.TG_TOKEN = tok;
 });
 
@@ -891,8 +893,8 @@ await t("web room: no CSRF token or other site → refused", async () => {
 let invLink, guestCk, guestCsrf;
 await t("web room: owner invites a person; the link works on their phone and in the home-screen app", async () => {
   const r = await (await roomPost("/admin/room/invite", { name: "Mina" })).json();
-  invLink = r.link; assert.match(invLink, /\/admin\/join\?t=/);
-  const tok = invLink.split("t=")[1];
+  invLink = r.link; assert.match(invLink, /\/admin\/join\/[\w-]{20,}$/);
+  const tok = invLink.split("/").pop();
   const j = await call(new URL(invLink).pathname + new URL(invLink).search);
   assert.equal(j.status, 302); assert.match(j.headers.get("location"), /\/admin\/room\?t=/);
   guestCk = j.headers.get("set-cookie").split(";")[0];
@@ -900,7 +902,7 @@ await t("web room: owner invites a person; the link works on their phone and in 
   assert.match(h, new RegExp("manifest.webmanifest\\?t=" + tok)); assert.doesNotMatch(h, /id="inv"/);
   guestCsrf = h.match(/"csrf":"([0-9a-f]+)"/)[1];
   const man = await (await call("/admin/room/manifest.webmanifest?t=" + tok)).json();
-  assert.equal(man.display, "standalone"); assert.equal(man.start_url, "/admin/join?t=" + tok);
+  assert.equal(man.display, "standalone"); assert.equal(man.start_url, "/admin/join/" + tok);
   const j2 = await call(new URL(invLink).pathname + new URL(invLink).search); assert.equal(j2.status, 302, "reusable for the home-screen app");
 });
 await t("web room: guest chats under their name, cannot invite", async () => {
