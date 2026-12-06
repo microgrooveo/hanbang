@@ -88,6 +88,7 @@ globalThis.fetch = async (u, opt = {}) => {
     if (opt.headers["x-api-key"] === "bad") return new Response(JSON.stringify({ error: { message: "invalid x-api-key" } }), { status: 401 });
     return ok({ data: [{ id: "claude-opus-x" }, { id: "claude-sonnet-x" }] });
   }
+  if (u.startsWith("https://api.anthropic.com/v1/messages") && globalThis.__busy > 0) { globalThis.__busy--; aiCalls.push(["claude-busy", body]); return new Response(JSON.stringify({ error: { message: "Overloaded" } }), { status: 529 }); }
   if (u.startsWith("https://api.anthropic.com/")) { aiCalls.push(["claude", body, opt.headers]); return ok({ content: [{ type: "text", text: "클로드 답변" }] }); }
   if (u === "https://api.deepseek.com/models") return ok({ data: [{ id: "deepseek-chat" }, { id: "deepseek-reasoner" }] });
   if (u === "https://api.deepseek.com/chat/completions") { aiCalls.push(["deepseek", body, opt.headers]); return ok({ choices: [{ message: { content: "<think>hmm</think>딥시크 답변" } }] }); }
@@ -885,6 +886,13 @@ await t("web room: calling an AI that is off says so instead of staying silent",
   const last = m.msgs[m.msgs.length - 1]; assert.equal(last.source, "sys"); assert.match(last.text, /Qwen/);
   const b = await (await roomPost("/admin/room/send", { text: "just chatting, no ai" })).json(); assert.deepEqual(b.called, []);
   const m2 = await (await roomPost("/admin/room/msgs", { since: last.id })).json(); assert.equal(m2.msgs.length, 1);
+});
+await t("busy AI model (529/503): waits and retries instead of failing", async () => {
+  aiCalls.length = 0; globalThis.__busy = 1;
+  const b = await (await roomPost("/admin/room/send", { text: "claude, 다시" })).json(); assert.deepEqual(b.called, ["Claude"]);
+  assert.equal(aiCalls.filter((c) => c[0] === "claude-busy").length, 1); assert.equal(aiCalls.filter((c) => c[0] === "claude").length, 1);
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  assert.ok(m.msgs.some((x) => x.source === "ai" && x.text.includes("클로드 답변")));
 });
 await t("web room: no CSRF token or other site → refused", async () => {
   assert.equal((await roomPost("/admin/room/send", { text: "x" }, ownerCk, "bad")).status, 403);

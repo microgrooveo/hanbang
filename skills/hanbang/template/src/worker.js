@@ -631,6 +631,19 @@ async function callProvider(env, p, transcript, lang, refs, step = {}) {
     return await callProviderOnce(env, p, transcript, lang, refs, step);
   } catch (e) {
     const msg = String((e && e.message) || e);
+    // Busy model (503 / overloaded / high demand): wait a moment and retry, then try another model this key can use.
+    if (/HTTP (503|529)\b|overloaded|high demand|temporarily unavailable|UNAVAILABLE/i.test(msg)) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try { return await callProviderOnce(env, p, transcript, lang, refs, step); } catch (e2) {
+        if (!p.keyField) throw e2;
+        const t = await testField(env, p.keyField).catch(() => null);
+        const others = t && t.ok && t.models ? t.models.filter((m) => m !== p.model) : [];
+        const alt = others.length ? preferredModel(p.id, others) : "";
+        if (!alt) throw e2;
+        await audit(env, "-", "system", "model_busy_fallback", `${p.id}: ${p.model} -> ${alt}`);
+        return await callProviderOnce(env, { ...p, model: alt }, transcript, lang, refs, step);
+      }
+    }
     if (!p.keyField || !p.modelField || !/HTTP (404|400)\b.*model|model.*(not[ _]found|does not exist|not supported|invalid|unknown)|HTTP 404/i.test(msg)) throw e;
     const t = await testField(env, p.keyField).catch(() => null);
     const pick = t && t.ok && t.models && t.models.length ? preferredModel(p.id, t.models) : "";
