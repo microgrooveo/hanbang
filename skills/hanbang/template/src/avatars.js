@@ -32,41 +32,39 @@ export const EXAMPLES = {
 
 function hash(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) >>> 0; return h; }
 
-// Simple original buddies: one plain shape, two dot eyes, a small smile. Each AI gets its own shape and color.
+// Simple original buddies: one plain rounded shape and two dot eyes. Each AI gets its own shape and color.
 const face = (cx, cy, ink) =>
-  `<circle cx="${cx - 7}" cy="${cy}" r="3.2" fill="${ink}"/><circle cx="${cx + 7}" cy="${cy}" r="3.2" fill="${ink}"/>` +
-  `<path d="M${cx - 4.5} ${cy + 7} q4.5 4 9 0" fill="none" stroke="${ink}" stroke-width="2.4" stroke-linecap="round"/>` +
-  `<circle cx="${cx - 12}" cy="${cy + 6}" r="3" fill="#ff8f8f" opacity=".35"/><circle cx="${cx + 12}" cy="${cy + 6}" r="3" fill="#ff8f8f" opacity=".35"/>`;
+  `<circle cx="${cx - 6.5}" cy="${cy}" r="3.4" fill="${ink}"/><circle cx="${cx + 6.5}" cy="${cy}" r="3.4" fill="${ink}"/>`;
 const BUDDY = {
   claude:     { bg: "#fdeee3", c: "#f0a070", shape: `<rect x="14" y="14" width="36" height="36" rx="11"/>` },
   gemini:     { bg: "#e5f5f1", c: "#6cc6b4", shape: `<circle cx="32" cy="33" r="19"/>` },
-  gpt:        { bg: "#ecebfb", c: "#9d95e8", shape: `<path d="M32 12 l18 10 v20 l-18 10 l-18 -10 v-20 z"/>` },
+  gpt:        { bg: "#ecebfb", c: "#9d95e8", shape: `<path d="M32 14 l16 9 v18 l-16 9 l-16 -9 v-18 z" stroke="#9d95e8" stroke-width="6" stroke-linejoin="round"/>` },
   deepseek:   { bg: "#e5eefb", c: "#76a3e6", shape: `<path d="M32 10 c10 14 18 21 18 30 a18 18 0 0 1 -36 0 c0 -9 8 -16 18 -30 z"/>` },
   grok:       { bg: "#efefef", c: "#9aa0a8", shape: `<path d="M32 13 l20 34 h-40 z" stroke="#9aa0a8" stroke-width="6" stroke-linejoin="round"/>`, cy: 37 },
   mistral:    { bg: "#fdebe8", c: "#ee8f7f", shape: `<ellipse cx="32" cy="34" rx="22" ry="16"/>` },
   solar:      { bg: "#fff6d8", c: "#f2c94c", shape: `<circle cx="22" cy="25" r="10"/><circle cx="42" cy="25" r="10"/><circle cx="22" cy="42" r="10"/><circle cx="42" cy="42" r="10"/><circle cx="32" cy="33" r="12"/>` },
-  kimi:       { bg: "#eceefa", c: "#a8b0e6", shape: `<path d="M18 40 a10 10 0 0 1 4 -19 a13 13 0 0 1 24 -2 a10 10 0 0 1 2 20 z"/>`, cy: 31 },
+  kimi:       { bg: "#e3f3f8", c: "#6fc0db", shape: `<path d="M12 44 a20 20 0 0 1 40 0 z" stroke="#6fc0db" stroke-width="6" stroke-linejoin="round"/>`, cy: 36 },
   qwen:       { bg: "#e9f5e3", c: "#8fcf78", shape: `<rect x="12" y="20" width="40" height="26" rx="13"/>` },
   perplexity: { bg: "#f6ecf6", c: "#d295cf", shape: `<path d="M32 12 l20 20 l-20 20 l-20 -20 z" stroke="#d295cf" stroke-width="6" stroke-linejoin="round"/>` },
   app:        { bg: "#efefec", c: "#b9bcc2", shape: `<rect x="16" y="18" width="32" height="30" rx="9"/><rect x="24" y="10" width="4" height="10" rx="2"/><rect x="36" y="10" width="4" height="10" rx="2"/>`, cy: 33 },
-  custom:     { bg: "#f2ecf8", c: "#bfa3df", shape: `<path d="M32 12 l6 9 l10 -2 l-2 10 l9 6 l-9 6 l2 10 l-10 -2 l-6 9 l-6 -9 l-10 2 l2 -10 l-9 -6 l9 -6 l-2 -10 l10 2 z"/>` },
+  custom:     { bg: "#f2ecf8", c: "#bfa3df", shape: `<path d="M32 12 l6 9 l10 -2 l-2 10 l9 6 l-9 6 l2 10 l-10 -2 l-6 9 l-6 -9 l-10 2 l2 -10 l-9 -6 l9 -6 l-2 -10 l10 2 z" stroke="#bfa3df" stroke-width="5" stroke-linejoin="round"/>` },
 };
 
 
-// Bangi: Hanbang's own mascot (an original little mushroom). Used for the app icon and the "app" avatar.
-const BANGI_BODY = `<rect x="44" y="68" width="32" height="32" rx="13" fill="#FCE4C8"/><path d="M10 64C10 36 32 18 60 18s50 18 50 46c0 5-4 8-9 8H19c-5 0-9-3-9-8z" fill="#FF8A65"/><circle cx="47" cy="52" r="5.5" fill="#17151c"/><circle cx="73" cy="52" r="5.5" fill="#17151c"/>`;
+// Bangi: Hanbang's own mascot (an original round star). Used for the app icon and the "app" avatar.
+const BANGI_BODY = `<polygon points="60.0,21.0 72.9,45.2 99.9,50.0 80.9,69.8 84.7,97.0 60.0,85.0 35.3,97.0 39.1,69.8 20.1,50.0 47.1,45.2" fill="#FFC23D" stroke="#FFC23D" stroke-width="16" stroke-linejoin="round"/><circle cx="50" cy="62" r="6" fill="#17151c"/><circle cx="70" cy="62" r="6" fill="#17151c"/>`;
 const sparkles = (a, b) => `<path d="M94 2l2.8 8.2L105 13l-8.2 2.8L94 24l-2.8-8.2L83 13l8.2-2.8z" fill="${a}"/>` +
   `<path d="M110 26l1.4 4.1 4.1 1.4-4.1 1.4-1.4 4.1-1.4-4.1-4.1-1.4 4.1-1.4z" fill="${b}"/>`;
 // Home-screen icon: plain white square (iPhone turns a see-through background black, so it cannot be empty).
 // Bangi alone, see-through: bangiSvg().
 export function bangiIconSvg(size = 512) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}"><rect width="120" height="120" fill="#ffffff"/>` +
-    `<g transform="translate(13 14) scale(.78)">${BANGI_BODY}</g></svg>`;
+    `<g transform="translate(13 12) scale(.78)">${BANGI_BODY}</g></svg>`;
 }
 export function bangiSvg(size = 120) { return bangiAvatar(size); }
 function bangiAvatar(size) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}" role="img" aria-label="Hanbang">` +
-    `<g transform="translate(9 8) scale(.85)">${BANGI_BODY}</g></svg>`;
+    `<g transform="translate(9 6) scale(.85)">${BANGI_BODY}</g></svg>`;
 }
 
 export function avatarSvg(id, size = 64) {
