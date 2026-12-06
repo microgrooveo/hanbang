@@ -7,7 +7,8 @@
 
 import { now, randomKey, sha256, saveMsg, audit } from "./core.js";
 import { session, withConfig } from "./settings.js";
-import { avatarSvg } from "./avatars.js";
+import { avatarSvg, bangiIconSvg } from "./avatars.js";
+import { iconPng } from "./icons.js";
 
 const ROOM = "wb:main";
 const GUEST_TTL = 30 * 86400;
@@ -54,10 +55,12 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
     const start = t && /^[A-Za-z0-9_-]{20,80}$/.test(t) ? `/admin/join?t=${t}` : "/admin/room";
     return new Response(JSON.stringify({
       name: "Hanbang", short_name: "Hanbang", start_url: start, scope: "/admin/", display: "standalone",
-      background_color: "#f7f6f3", theme_color: "#5b3fd6", icons: [{ src: "/admin/room/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+      background_color: "#f7f6f3", theme_color: "#5b3fd6", icons: [{ src: "/admin/room/icon-180.png", sizes: "180x180", type: "image/png" }, { src: "/admin/room/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" }, { src: "/admin/room/icon.svg", sizes: "any", type: "image/svg+xml" }],
     }), { headers: { "content-type": "application/manifest+json", "cache-control": "no-store" } });
   }
-  if (p === "/admin/room/icon.svg") return new Response(avatarSvg("app", 512), { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } });
+  if (p === "/admin/room/icon.svg") return new Response(bangiIconSvg(512), { headers: { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" } });
+  const pm = p.match(/^\/admin\/room\/icon-(180|512)\.png$/);
+  if (pm) return new Response(iconPng(pm[1]), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
 
   // Opening an invite link: becomes a guest session (cookie) for this browser or home-screen app.
   if (p === "/admin/join" && req.method === "GET") {
@@ -140,7 +143,7 @@ function page(lang, body, inviteToken) {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#5b3fd6"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="apple-mobile-web-app-title" content="Hanbang">
-<link rel="manifest" href="${man}"><link rel="apple-touch-icon" href="/admin/room/icon.svg"><title>${t.title}</title>
+<link rel="manifest" href="${man}"><link rel="apple-touch-icon" href="/admin/room/icon-180.png"><link rel="icon" type="image/svg+xml" href="/admin/room/icon.svg"><title>${t.title}</title>
 <style>
 :root{--bg:#f7f6f3;--card:#fff;--fg:#1f1d24;--mut:#77737f;--line:#e6e3ec;--acc:#5b3fd6;--me:#ece6ff;--ai:#fff}
 @media(prefers-color-scheme:dark){:root{--bg:#15141a;--card:#1f1d26;--fg:#eceaf2;--mut:#9a96a6;--line:#2e2b38;--me:#2f2754;--ai:#1f1d26}}
