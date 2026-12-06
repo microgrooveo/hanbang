@@ -23,7 +23,7 @@ const pickLang = (req, l) => (TX[l] ? l : (() => { const a = (req.headers.get("a
 
 const SEC = {
   "cache-control": "no-store", "x-frame-options": "DENY", "referrer-policy": "no-referrer",
-  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
 const html = (b, status = 200) => new Response(b, { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC } });
