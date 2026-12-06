@@ -130,3 +130,29 @@ export async function decideApproval(env, id, status, by, chatId) {
   await saveMsg(env, a.chat_id, "Hanbang", L(chat ? chat.lang : "en").apv_sys({ id: a.id, agent: a.agent, status }), "sys", null);
   return { ok: true, a, status };
 }
+
+// ---------- AI egress ----------
+// Some AI services (e.g. Google Gemini) refuse calls from a few countries, and a Worker runs in the data center
+// nearest the person. When a call is refused for its location, it is sent again from a small Durable Object
+// pinned to western North America. Everything else stays local and fast.
+const BLOCKED_HERE = /location is not supported|unsupported_country|country, region, or territory|not available in your (country|region)|unsupported.{0,20}region/i;
+let egressOn = false;
+export class AiEgress {
+  constructor(state, env) { this.env = env; }
+  async fetch(req) {
+    const j = await req.json();
+    const r = await fetch(j.url, { method: j.method || "GET", headers: j.headers || {}, body: j.body, signal: AbortSignal.timeout(j.timeout || 25000) });
+    return new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") || "application/json" } });
+  }
+}
+export async function aiFetch(env, url, init = {}, timeout = 25000) {
+  const viaUS = () => env.EGRESS.get(env.EGRESS.idFromName("us"), { locationHint: "wnam" }).fetch("https://egress/", {
+    method: "POST", body: JSON.stringify({ url, method: init.method || "GET", headers: init.headers || {}, body: init.body, timeout }),
+  });
+  if (env.EGRESS && egressOn) return viaUS();
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeout) });
+  if (res.ok || !env.EGRESS || ![400, 403, 451].includes(res.status)) return res;
+  if (!BLOCKED_HERE.test(await res.clone().text())) return res;
+  egressOn = true;
+  return viaUS();
+}

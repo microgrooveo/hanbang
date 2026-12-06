@@ -27,6 +27,12 @@ FEEDBACK_URL = "https://github.com/microgrooveo/hanbang/issues/new"  # where /fe
 [triggers]
 crons = ["17 3 * * *"]      # daily cleanup of old messages
 
-# Run near a US cloud region: some AI services (e.g. Google Gemini) refuse calls from a few countries.
-[placement]
-region = "gcp:us-central1"
+# AI calls refused for their location (e.g. Gemini in some countries) are retried from this small
+# Durable Object in western North America. Everything else runs near the user.
+[[durable_objects.bindings]]
+name = "EGRESS"
+class_name = "AiEgress"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AiEgress"]

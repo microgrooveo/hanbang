@@ -106,9 +106,11 @@ export function activeAIs(cfg) {
 }
 
 // Which model to preselect when a key is checked and no model was chosen yet.
+// Chat needs quick answers: for Gemini the light "flash-lite" model answers in about a second; bigger models can be chosen in the settings.
 export function preferredModel(id, models) {
-  const pref = { claude: /sonnet/, gemini: /flash(?!.*(lite|image|tts|live|audio))/, gpt: /mini|luna/, grok: /grok/, kimi: /kimi|moonshot/, solar: /solar-pro/, qwen: /qwen-plus|qwen/, mistral: /large-latest|medium/ }[id];
+  const pref = { claude: /sonnet/, gemini: /flash-lite(?!.*(image|tts|live|audio|preview))/, gpt: /mini|luna/, grok: /grok/, kimi: /kimi|moonshot/, solar: /solar-pro/, qwen: /qwen-plus|qwen/, mistral: /large-latest|medium/ }[id];
   const hits = pref ? models.filter((m) => pref.test(m)) : [];
+  if (!hits.length && id === "gemini") { const f = models.filter((m) => /flash(?!.*(image|tts|live|audio))/.test(m)); if (f.length) return newestStable(f); }
   return hits.length ? newestStable(hits) : models[0] || "";
 }
 // Highest version first; among equals prefer stable names (no preview/exp/dated suffix), then the shortest.

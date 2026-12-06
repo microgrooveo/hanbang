@@ -965,4 +965,20 @@ await t("Gemini 3 is asked to think low (fast chat answers)", async () => {
   assert.equal(g("gemini-2.5-flash").thinkingConfig.thinkingBudget, 0);
   assert.deepEqual(g("gemini-2.5-pro"), {});
 });
+await t("AI refused for its location -> sent again from the US egress (Durable Object)", async () => {
+  const c = await import(root + "/template/src/core.js");
+  let viaUS = 0; const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, opt = {}) => (String(u).includes("generativelanguage") ? new Response(JSON.stringify({ error: { message: "User location is not supported for the API use." } }), { status: 400 }) : realFetch(u, opt));
+  const env2 = { EGRESS: { idFromName: () => "us", get: (_id, o) => ({ fetch: async (_u, init) => { viaUS++; assert.equal(o.locationHint, "wnam"); const j = JSON.parse(init.body); return realFetch(j.url, { method: j.method, headers: j.headers, body: j.body }); } }) } };
+  const plain = await c.aiFetch({}, "https://generativelanguage.googleapis.com/v1beta/models", {});
+  assert.equal(plain.status, 400, "without the egress binding the error is shown as is");
+  const r = await c.aiFetch(env2, "https://generativelanguage.googleapis.com/v1beta/models/x:generateContent", { method: "POST", headers: {}, body: "{}" });
+  globalThis.fetch = realFetch;
+  assert.equal(viaUS, 1); assert.equal(r.status, 200);
+});
+await t("Gemini default is the fast flash-lite model", async () => {
+  const a = await import(root + "/template/src/ais.js");
+  assert.equal(a.preferredModel("gemini", ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-lite-preview", "gemini-flash-lite-latest"]), "gemini-3.5-flash-lite");
+  assert.equal(a.preferredModel("gemini", ["gemini-2.5-flash", "gemini-2.5-pro"]), "gemini-2.5-flash");
+});
 console.log(`\n${pass} passed (v${mod.VERSION})`);

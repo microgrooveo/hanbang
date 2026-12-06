@@ -188,10 +188,10 @@ for(const b of document.querySelectorAll("#chips button"))b.onclick=()=>{const x
 if(!matchMedia("(display-mode: standalone)").matches&&!navigator.standalone&&/iphone|ipad|android/i.test(navigator.userAgent))$("#hint").textContent=T.add_home;
 const tx=$("#tx");tx.oninput=()=>{tx.style.height="auto";tx.style.height=Math.min(tx.scrollHeight,140)+"px"};
 tx.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&!/iphone|android/i.test(navigator.userAgent)){e.preventDefault();$("#f").requestSubmit()}};
-$("#f").onsubmit=async e=>{e.preventDefault();const v=tx.value.trim();if(!v)return;tx.value="";tx.style.height="auto";add({who:D.me,source:"tg",text:v,pending:1});$("#log").scrollTop=$("#log").scrollHeight;await api("/admin/room/send",{text:v});poll()};
+$("#f").onsubmit=async e=>{e.preventDefault();const v=tx.value.trim();if(!v)return;tx.value="";tx.style.height="auto";add({who:D.me,source:"tg",text:v,pending:1});$("#log").scrollTop=$("#log").scrollHeight;fastUntil=Date.now()+45000;await api("/admin/room/send",{text:v});poll()};
 if(D.owner){const dlg=$("#dlg");const ppl=async()=>{const r=await api("/admin/room/people");$("#ppl").innerHTML=(r.people||[]).map(p=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0">'+esc(p.name)+' <button data-rv="'+esc(p.name)+'">'+T.revoke+"</button></div>").join("")||"—";for(const b of document.querySelectorAll("[data-rv]"))b.onclick=async()=>{await api("/admin/room/revoke",{name:b.dataset.rv});ppl()}};
 $("#inv").onclick=()=>{$("#out").innerHTML="";dlg.showModal();ppl()};$("#cl").onclick=()=>dlg.close();
 $("#mk").onclick=async()=>{const n=$("#nm").value.trim();if(!n){$("#out").textContent=T.name_need;return}const r=await api("/admin/room/invite",{name:n});if(!r.link)return;$("#out").innerHTML='<div class="link">'+esc(r.link)+'</div><p style="font-size:13px">'+T.invite_note+'</p><button id="cp">'+(navigator.share?T.share:"Copy")+"</button>";$("#cp").onclick=async()=>{try{if(navigator.share)await navigator.share({title:"Hanbang",url:r.link});else{await navigator.clipboard.writeText(r.link);$("#cp").textContent=T.copied}}catch(e){}};ppl()}}
-poll();setInterval(()=>{if(!document.hidden)poll()},2500);document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll()});
+poll();let fastUntil=0;(function tick(){if(!document.hidden)poll();setTimeout(tick,Date.now()<fastUntil?700:2500)})();document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll()});
 </script>`;
 }

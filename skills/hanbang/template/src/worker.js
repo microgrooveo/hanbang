@@ -30,7 +30,8 @@ const LEAD = /^(?:hey|hi|hello|ok|okay|yo|dear|ねえ|야|저기)[\s,，、]+/i;
 const JOINERS = /^(?:[\s,，、\/&+・]+|and\s+|or\s+|then\s+|이랑\s*|랑\s*|하고\s*|와\s*|과\s*|と\s*)+/i;
 
 import { L, langOf } from "./i18n.js";
-import { ENC, APPROVAL_TTL, now, randomKey, sha256, safeEq, chunk, platformOf, ownerKey, getSetting, setSetting, audit, saveMsg, newClaimCode, tryClaim, decideApproval, TG_COMMANDS, tgCall, ensureSchema } from "./core.js";
+export { AiEgress } from "./core.js";
+import { ENC, APPROVAL_TTL, now, randomKey, sha256, safeEq, chunk, platformOf, ownerKey, getSetting, setSetting, audit, saveMsg, newClaimCode, tryClaim, decideApproval, TG_COMMANDS, tgCall, ensureSchema, aiFetch } from "./core.js";
 import * as PF from "./platforms.js";
 
 export default {
@@ -661,13 +662,13 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   const sys = systemPrompt(p, lang, step);
   if (!p.model) throw new Error(lang === "en" ? "no model chosen; open /settings" : "모델이 정해지지 않았어요. /settings 에서 골라 주세요");
   if (p.kind === "anthropic") {
-    const r = await postJSON("https://api.anthropic.com/v1/messages", { "x-api-key": p.key, "anthropic-version": "2023-06-01" },
+    const r = await postJSON(env, "https://api.anthropic.com/v1/messages", { "x-api-key": p.key, "anthropic-version": "2023-06-01" },
       { model: p.model, max_tokens: MAX_OUT, system: sys, messages: [{ role: "user", content: user }] });
     await recordUsage(env, p, r.usage && r.usage.input_tokens, r.usage && r.usage.output_tokens);
     return (r.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
   }
   if (p.kind === "gemini") {
-    const r = await postJSON(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`,
+    const r = await postJSON(env, `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`,
       { "x-goog-api-key": p.key },
       { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: MAX_OUT * 2, ...geminiThinking(p.model) } });
     await recordUsage(env, p, r.usageMetadata && r.usageMetadata.promptTokenCount, r.usageMetadata && r.usageMetadata.candidatesTokenCount);
@@ -675,7 +676,7 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
     return parts.map((x) => x.text || "").join("").trim();
   }
   if (p.kind === "openai") {
-    const r = await postJSON("https://api.openai.com/v1/responses", { authorization: `Bearer ${p.key}` },
+    const r = await postJSON(env, "https://api.openai.com/v1/responses", { authorization: `Bearer ${p.key}` },
       { model: p.model, instructions: sys, input: user, max_output_tokens: MAX_OUT * 2 });
     await recordUsage(env, p, r.usage && r.usage.input_tokens, r.usage && r.usage.output_tokens);
     if (typeof r.output_text === "string") return r.output_text.trim();
@@ -684,7 +685,7 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
     return out.join("").trim();
   }
   if (p.kind === "chat") {
-    const r = await postJSON(`${String(p.base).replace(/\/+$/, "")}/chat/completions`, { authorization: `Bearer ${p.key}` },
+    const r = await postJSON(env, `${String(p.base).replace(/\/+$/, "")}/chat/completions`, { authorization: `Bearer ${p.key}` },
       { model: p.model, max_tokens: MAX_OUT, messages: [{ role: "system", content: sys }, { role: "user", content: user }] });
     await recordUsage(env, p, r.usage && r.usage.prompt_tokens, r.usage && r.usage.completion_tokens);
     const m = ((r.choices || [])[0] || {}).message || {};
@@ -704,12 +705,12 @@ function geminiThinking(model) {
   return {};
 }
 const AI_TIMEOUT_MS = 25000; // stay inside the 30 s an invocation may keep working after its response
-async function postJSON(u, headers, body) {
+async function postJSON(env, u, headers, body) {
   let res;
   try {
-    res = await fetch(u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
+    res = await aiFetch(env, u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }, AI_TIMEOUT_MS);
   } catch (e) {
-    if (e && (e.name === "TimeoutError" || e.name === "AbortError")) throw new Error("timed out after 25 s; try a faster model in /settings");
+    if (e && (e.name === "TimeoutError" || e.name === "AbortError")) throw new Error("no answer within 25 s (the AI service is slow right now); try again, or pick a faster model in /settings");
     throw e;
   }
   const data = await res.json().catch(() => ({}));

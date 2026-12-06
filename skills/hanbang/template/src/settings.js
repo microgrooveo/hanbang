@@ -5,7 +5,7 @@
 import { CATALOG, CUSTOM_SLOTS, catalogFields, preferredModel } from "./ais.js";
 import { avatarSvg, ROLES, EXAMPLES } from "./avatars.js";
 import { activatePlatform, discordRegister } from "./platforms.js";
-import { decideApproval, ownerKey, randomKey } from "./core.js";
+import { decideApproval, ownerKey, randomKey, aiFetch } from "./core.js";
 
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
@@ -247,7 +247,7 @@ export async function testField(env, k, value, baseOverride) {
   const v = (value && value.trim()) || cfg[k];
   if (!v) return { ok: false, error: "empty" };
   const get = async (u, headers) => {
-    const r = await fetch(u, { headers });
+    const r = await aiFetch(env, u, { headers }, 15000);
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
       const m = (d.error && (d.error.message || d.error)) || d.message || d.description || "";
