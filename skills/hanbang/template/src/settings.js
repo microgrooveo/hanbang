@@ -100,15 +100,25 @@ export async function session(env, req) {
 
 export async function handleAdmin(req, env, url) {
   const p = url.pathname.replace(/\/+$/, "");
+  // Opening the link only shows a button; pressing it (POST) uses the link up. Link previews in chat apps
+  // and mail scanners open links on their own, so a GET must never spend a one-time link.
   if (p === "/admin/login" && req.method === "GET") {
-    const h = await sha256(url.searchParams.get("t") || "");
+    const t = url.searchParams.get("t") || "";
+    const row = await env.DB.prepare("SELECT lang, exp, used FROM sessions WHERE token_hash = ? AND kind = 'login'").bind(await sha256(t)).first();
+    if (!row || row.used || row.exp < now()) return notice("expired", 403);
+    return confirmLoginPage(row.lang, t);
+  }
+  if (p === "/admin/login" && req.method === "POST") {
+    if (req.headers.get("origin") !== url.origin) return notice("expired", 403);
+    const form = await req.formData().catch(() => null);
+    const h = await sha256(String((form && form.get("t")) || ""));
     const row = await env.DB.prepare("SELECT lang, exp, used FROM sessions WHERE token_hash = ? AND kind = 'login'").bind(h).first();
     if (!row || row.used || row.exp < now()) return notice("expired", 403);
     await env.DB.prepare("UPDATE sessions SET used = 1 WHERE token_hash = ?").bind(h).run();
     const s = rand(24);
     await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)")
       .bind(await sha256(s), row.lang, now() + SESSION_TTL).run();
-    return new Response(null, { status: 302, headers: {
+    return new Response(null, { status: 303, headers: {
       location: "/admin", "cache-control": "no-store",
       "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}`,
     } });
@@ -647,6 +657,16 @@ async function passwordLogin(req, env, url) {
 // Compare hashes so the time taken does not depend on how much of the password was right.
 async function safeEqHash(a, b) { const x = await sha256(a), y = await sha256(b); let d = 0; for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i); return d === 0; }
 
+const LOGIN_BTN = {
+  en: { h: "Open your Hanbang setup page", b: "Open setup page", p: "This sign-in link works once, for 15 minutes." },
+  ko: { h: "한방 설정 페이지 열기", b: "설정 페이지 열기", p: "이 로그인 링크는 15분 동안 한 번만 쓸 수 있어요." },
+  ja: { h: "Hanbang の設定ページを開く", b: "設定ページを開く", p: "このログインリンクは15分間、1回だけ使えます。" },
+};
+function confirmLoginPage(lang, t) {
+  const x = LOGIN_BTN[lang] || LOGIN_BTN.en;
+  return new Response(`<!doctype html><html lang="${LOGIN_BTN[lang] ? lang : "en"}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${x.h}</title><body style="font:16px/1.6 system-ui;max-width:460px;margin:48px auto;padding:0 18px">${avatarSvg("app", 64)}<h1 style="font-size:22px">${x.h}</h1><form method="post" action="/admin/login"><input type="hidden" name="t" value="${String(t).replace(/[^A-Za-z0-9_-]/g, "")}"><button style="font:inherit;font-weight:600;background:#5b3fd6;color:#fff;border:0;border-radius:12px;padding:14px 22px;min-height:48px;cursor:pointer">${x.b}</button></form><p style="color:#666;font-size:14px">${x.p}</p></body></html>`,
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8", ...SEC, "content-security-policy": SEC["content-security-policy"].replace("form-action 'none'", "form-action 'self'") } });
+}
 function notice(key, status) {
   return html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>한방 Hanbang</title><body style="font:16px/1.6 system-ui;max-width:560px;margin:48px auto;padding:0 18px">${avatarSvg("app", 72)}<p>${TXT.en[key]}</p><p style="color:#888">${TXT.ja[key]}</p><p style="color:#888">${TXT.ko[key]}</p></body>`, status);
 }

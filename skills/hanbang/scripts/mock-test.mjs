@@ -352,11 +352,16 @@ await t("/settings: non-owner refused; owner gets a 1:1 link, group gets a notic
 });
 await t("admin needs sign-in; login link works once and sets a secure cookie", async () => {
   assert.equal((await call("/admin")).status, 401);
-  const r = await call(globalThis.__login);
-  assert.equal(r.status, 302);
+  const g1 = await call(globalThis.__login); assert.equal(g1.status, 200); assert.ok(!g1.headers.get("set-cookie"));
+  const g2 = await call(globalThis.__login); assert.equal(g2.status, 200, "a link preview (GET) must not use up the link");
+  const tok = globalThis.__login.split("t=")[1];
+  assert.equal((await call("/admin/login", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: tok }) })).status, 403);
+  const r = await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: tok }) });
+  assert.equal(r.status, 303);
   const sc = r.headers.get("set-cookie"); assert.match(sc, /HttpOnly; Secure; SameSite=Lax/);
   cookie = sc.split(";")[0];
-  assert.equal((await call(globalThis.__login)).status, 403, "login link must be single use");
+  assert.equal((await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: tok }) })).status, 403, "login link must be single use");
+  assert.equal((await call(globalThis.__login)).status, 403);
 });
 await t("wizard page: steps, AI characters, CSP, no secrets", async () => {
   const r = await call("/admin", { headers: { cookie } });
@@ -416,7 +421,7 @@ await t("clearing a page key removes it; /health lists AIs; logout ends session"
 let cookie2, csrf2;
 {
   const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
-  const lr = await call(new URL(r.settings_link).pathname + new URL(r.settings_link).search);
+  const lr = await call("/admin/login", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ t: new URL(r.settings_link).searchParams.get("t") }) });
   cookie2 = lr.headers.get("set-cookie").split(";")[0];
   csrf2 = (await (await call("/admin", { headers: { cookie: cookie2 } })).text()).match(/"csrf":"([0-9a-f]+)"/)[1];
 }
