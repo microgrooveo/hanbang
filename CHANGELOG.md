@@ -5,6 +5,7 @@
 - **Phones:** mobile-first layout; iPhone Safari → Share → Add to Home Screen, Android Chrome → Install app. Runs full screen like an app.
 - **Invite people:** the owner makes a link per person; it keeps working inside their home-screen app; the owner can revoke it any time.
 - Name chips to call an AI or everyone with one tap; "… is thinking" indicator.
+- **Save to Notion:** the owner says "save to notion" (or 노션에 저장 / Notionに保存) and the latest AI answers become a new page in their own Notion.
 
 ## 0.7.0: easy install (found in the first real install)
 - **No-terminal install:** a "Deploy to Cloudflare" button. Cloudflare creates the database and deploys; the user makes up a setup password and signs in. No Git, Node.js, terminal or files.

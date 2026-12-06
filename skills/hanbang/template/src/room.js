@@ -104,6 +104,7 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
     if (!text) return json({ ok: true });
     const who = me.kind === "owner" ? (body.name && String(body.name).slice(0, 30)) || "Owner" : me.name;
     await saveMsg(env, ROOM, who, text, "tg", null);
+    if (api.isSaveRequest(text)) { await saveMsg(env, ROOM, "Hanbang", await api.saveToNotion(env, ROOM, me.kind === "owner", lang), "sys", null); return json({ ok: true, called: [] }); }
     const called = api.whoIsCalled(env, text);
     if (called.length) ctx.waitUntil(api.startRun(env, ROOM, called, null, lang, { body: text, isOwner: me.kind === "owner", dataOn: !!chat.data_on, who, userKey: `wb:${who}` }));
     return json({ ok: true, called: called.map((x) => x.label) });

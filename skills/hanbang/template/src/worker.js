@@ -183,6 +183,7 @@ async function telegramWebhook(req, env, ctx) {
   if (!chat) return new Response("ok"); // closed by default: unknown chats are ignored
 
   await saveMsg(env, chatId, who, body, "tg", msg.message_id);
+  if (isSaveRequest(body)) { await say(env, chatId, await saveToNotion(env, chatId, isOwner, lang), msg.message_id); return new Response("ok"); }
   const called = whoIsCalled(env, body);
   const rt = msg.reply_to_message;
   if (!called.length && rt && rt.from && rt.from.is_bot) {
@@ -852,6 +853,50 @@ async function mcpOne(env, agent, m) {
   }
 }
 
+// ---------- save to the owner's Notion ----------
+// "save to notion" / "노션에 저장" / "Notionに保存" (owner only) saves the latest AI answers as a new Notion page
+// under the page the owner chose (NOTION_SAVE_PAGE), or the first page shared with the integration.
+const SAVE_RE = /^(save (this |it )?to notion|notion save|노션에? ?저장|노션 ?저장해 ?줘?|notion ?に ?保存|ノーションに保存)[.!?。！？\s]*$/i;
+function isSaveRequest(body) { return SAVE_RE.test(String(body || "").trim()); }
+
+async function saveToNotion(env, chatId, isOwner, lang) {
+  const s = L(lang);
+  if (!isOwner) return s.owner_only;
+  if (!env.NOTION_TOKEN) return s.save_no_notion;
+  const rows = (await env.DB.prepare("SELECT who, text, source FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 30").bind(chatId).all()).results || [];
+  const answers = []; let question = "";
+  let i = 0;
+  while (i < rows.length && rows[i].source !== "ai") i++;            // skip the save request itself and notices
+  while (i < rows.length && rows[i].source === "ai") answers.unshift(rows[i++]);
+  while (i < rows.length && rows[i].source !== "tg") i++;
+  if (i < rows.length) question = rows[i].text;
+  if (!answers.length) return s.save_nothing;
+  try {
+    let parent = String(env.NOTION_SAVE_PAGE || "").match(/[0-9a-f]{32}|[0-9a-f-]{36}/i);
+    parent = parent ? parent[0].replace(/-/g, "") : "";
+    if (!parent) {
+      const r = await notionFetch(env, "/search", { method: "POST", body: JSON.stringify({ page_size: 1, filter: { property: "object", value: "page" }, sort: { direction: "descending", timestamp: "last_edited_time" } }) });
+      if (!r.results || !r.results.length) return s.save_no_page;
+      parent = r.results[0].id;
+    }
+    const title = (question || answers[0].text).replace(/\s+/g, " ").slice(0, 80);
+    const rich = (t) => [{ type: "text", text: { content: t } }];
+    const blocks = [];
+    if (question) blocks.push({ object: "block", type: "quote", quote: { rich_text: rich(question.slice(0, 2000)) } });
+    for (const a of answers) {
+      blocks.push({ object: "block", type: "heading_3", heading_3: { rich_text: rich(a.who) } });
+      for (const para of a.text.split(/\n{2,}/)) for (let k = 0; k < para.length; k += 1900) blocks.push({ object: "block", type: "paragraph", paragraph: { rich_text: rich(para.slice(k, k + 1900)) } });
+    }
+    const page = await notionFetch(env, "/pages", { method: "POST", body: JSON.stringify({
+      parent: { page_id: parent }, properties: { title: { title: rich(title) } }, children: blocks.slice(0, 100),
+    }) });
+    await audit(env, chatId, "owner", "notion_save", `${title} → ${page.url || page.id}`);
+    return s.saved_notion(title, page.url || "");
+  } catch (e) {
+    return s.save_failed(String(e.message || e).slice(0, 200));
+  }
+}
+
 // ---------- personal data: Notion + Google Drive, read only ----------
 // Scope is set by the user, not by this code: Notion sees only pages shared with the integration,
 // Drive sees only files/folders shared with the service account email.
@@ -1019,7 +1064,7 @@ function json(o, status = 200) { return new Response(JSON.stringify(o), { status
 function text(t) { return new Response(t, { headers: { "content-type": "text/plain; charset=utf-8" } }); }
 
 // What the Discord and LINE handlers use from here.
-const API = { whoIsCalled, startRun, activeProviders, aiList, dataSources, VERSION, json, sayLong, say };
+const API = { whoIsCalled, startRun, activeProviders, aiList, dataSources, VERSION, json, sayLong, say, isSaveRequest, saveToNotion };
 function lineTimeUp(env) { return PF.lineTimeUp(env); }
 async function flushLine(env) { return PF.flushLine(env); }
 

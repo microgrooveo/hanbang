@@ -17,6 +17,7 @@ export const FIELDS = [
   ...catalogFields(),
   { k: "NOTION_TOKEN", kind: "secret", test: "notion" },
   { k: "GDRIVE_SA_JSON", kind: "secret", test: "drive", multiline: true },
+  { k: "NOTION_SAVE_PAGE", kind: "plain", re: /^$|^(https:\/\/(www\.)?notion\.(so|site)\/\S+|[0-9a-fA-F-]{32,36})$/ },
   // chat apps
   { k: "TG_TOKEN", kind: "secret", test: "telegram" },
   { k: "DISCORD_APP_ID", kind: "plain", re: /^\d{5,25}$/ },
@@ -333,6 +334,7 @@ const TXT = {
     expired: "링크가 만료됐거나 이미 사용됐어요. 텔레그램에서 /settings 를 다시 보내 주세요.",
     apps_h: "채팅 앱 연결", apps_p: "하나 이상 쓰면 돼요. 앱마다 1회용 코드로 주인을 연결해서 나만 관리할 수 있어요.",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
+    save_page: "AI 답변을 저장할 노션 페이지 주소 (비우면 연결된 첫 페이지)",
     f_tgtok: "봇 토큰 (@BotFather 가 준 것)", tg_ok: "텔레그램 연결됨:", tg_claim: "텔레그램 열기 → 시작(Start) 누르기", tg_claim_p: "1) 이 버튼을 누르고 텔레그램에서 시작(Start)을 누르면 주인으로 등록돼요:", tg_group: "그룹에 봇 넣기", tg_group_p: "2) 이 버튼으로 AI를 쓸 그룹을 고르면 그룹이 바로 연결돼요(/bind 필요 없음):", tg_privacy: "⚠️ 봇이 그룹의 일반 메시지를 못 읽는 설정이에요. @BotFather → /setprivacy → 내 봇 → Disable 을 누른 뒤 그룹에 봇을 넣으세요(이미 넣었다면 내보냈다 다시 넣기).",
     activate: "연결하기", connected: "연결됨", not_linked: "설정됨, 주인 연결 전", not_set: "설정 안 됨", open: "열기",
     dc_paste: "이 주소를 Developer Portal → General Information → Interactions Endpoint URL에 붙이고 Save Changes:", dc_invite: "그다음 봇을 서버에 추가:",
@@ -373,6 +375,7 @@ const TXT = {
     expired: "This link expired or was already used. Send /settings to the bot again.",
     apps_h: "Connect your chat app", apps_p: "Use one or more. Each needs its own owner link (a one-time code) so only you control it.",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
+    save_page: "Notion page to save AI answers under (empty = the first connected page)",
     f_tgtok: "Bot token (from @BotFather)", tg_ok: "Telegram connected:", tg_claim: "Open Telegram → press Start", tg_claim_p: "1) Tap this and press Start in Telegram to become the owner:", tg_group: "Add the bot to a group", tg_group_p: "2) Pick the group for your AIs with this button; it connects by itself (no /bind needed):", tg_privacy: "⚠️ The bot cannot read normal group messages yet. In @BotFather: /setprivacy → your bot → Disable, then add the bot to the group (remove and re-add it if it is already there).",
     activate: "Connect", connected: "connected", not_linked: "set up, owner not linked yet", not_set: "not set up", open: "open",
     dc_paste: "Paste this into Developer Portal → General Information → Interactions Endpoint URL → Save Changes:", dc_invite: "Then add the bot to your server:",
@@ -413,6 +416,7 @@ const TXT = {
     expired: "リンクの期限が切れたか、すでに使われています。/settings をもう一度送ってください。",
     apps_h: "チャットアプリをつなぐ", apps_p: "1つ以上使えます。アプリごとに1回限りのコードでオーナーをつなぐので、管理できるのはあなただけです。",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "チャネルシークレット", f_ltok: "チャネルアクセストークン(長期)",
+    save_page: "AIの回答を保存する Notion ページのURL(空欄なら接続済みの最初のページ)",
     f_tgtok: "ボットトークン(@BotFather から)", tg_ok: "Telegram 接続済み:", tg_claim: "Telegram を開く → 開始(Start)を押す", tg_claim_p: "1) これを押して Telegram で開始(Start)を押すとオーナーになります:", tg_group: "ボットをグループに追加", tg_group_p: "2) このボタンでAIを使うグループを選ぶと自動で接続されます(/bind 不要):", tg_privacy: "⚠️ ボットがグループの普通のメッセージをまだ読めません。@BotFather → /setprivacy → 自分のボット → Disable を押してからグループに追加してください(追加済みなら一度外して追加し直す)。",
     activate: "接続する", connected: "接続済み", not_linked: "設定済み・オーナー未接続", not_set: "未設定", open: "開く",
     dc_paste: "これを Developer Portal → General Information → Interactions Endpoint URL に貼って Save Changes:", dc_invite: "次にボットをサーバーに追加:",
@@ -441,8 +445,9 @@ const APP_CARDS = {
 
 const DATA_CARDS = {
   NOTION_TOKEN: { label: "Notion", url: "https://www.notion.so/profile/integrations",
-    ko: ["New integration → Internal → 기능은 '콘텐츠 읽기'만", "Internal Integration Secret(ntn_…) 복사해 아래에 넣기", "허용할 페이지마다 ••• → 연결 → 이 통합 추가"],
-    en: ["New integration → Internal → capability: Read content only", "Copy the Internal Integration Secret (ntn_…) here", "On each allowed page: ••• → Connections → add it"] },
+    ko: ["New integration → Internal → 기능: '콘텐츠 읽기' (AI 답변을 노션에 저장하려면 '콘텐츠 삽입'도 켜기)", "Internal Integration Secret(ntn_…) 복사해 아래에 넣기", "허용할 페이지마다 ••• → 연결 → 이 통합 추가", "단톡방·채팅방에서 \"노션에 저장\" 하면 방금 AI 답변이 노션 새 페이지로 저장돼요"],
+    en: ["New integration → Internal → capabilities: Read content (turn on Insert content too, to save AI answers)", "Copy the Internal Integration Secret (ntn_…) here", "On each allowed page: ••• → Connections → add it", "Say \"save to notion\" in a group or the web room to save the latest AI answers as a new page"],
+    ja: ["New integration → Internal → 機能: コンテンツを読み取る(AIの回答を保存するなら「コンテンツを挿入」もオン)", "Internal Integration Secret(ntn_…) を下に貼る", "許可するページごとに ••• → コネクト → このインテグレーションを追加", "グループやWebルームで「Notionに保存」と言うと、直前のAIの回答が新しいページに保存されます"] },
   GDRIVE_SA_JSON: { label: "Google Drive", url: "https://console.cloud.google.com/iam-admin/serviceaccounts",
     ko: ["Google Cloud 프로젝트에서 'Google Drive API' 사용 설정", "서비스 계정 → 키 → JSON 키 다운로드", "JSON 내용을 통째로 아래에 붙여넣기", "허용할 폴더만 서비스 계정 이메일에 '뷰어'로 공유"],
     en: ["Enable 'Google Drive API' in a Google Cloud project", "Service account → Keys → download a JSON key", "Paste the whole JSON below", "Share only allowed folders with the service-account email as Viewer"] },
@@ -547,7 +552,7 @@ if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><detai
 for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom);wire(P)}
 if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><p><b>Telegram</b></p><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+'</ol>'+(S.platforms.tg.bot?'<p><a class="btn pri" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(S.platforms.tg.bot)+'?startgroup=hanbang">'+T.tg_group+"</a></p>":"")+'<p><b>Discord</b> · '+esc(T.s3_dc)+'</p><p><b>LINE</b> · '+esc(T.s3_ln)+"</p><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+' <span class="tag">'+esc(g.pf)+"</span>"+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
 if(step===3){const act=D.ais.filter(on);P.innerHTML="<h2>"+T.s4_h+'</h2><p class="mut">'+T.s4_p+'</p><ol class="steps">'+T.s4_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(act.length?act.map(a=>{const k="TG_TOKEN_"+a.id.toUpperCase(),f=F(k);return '<div class="box"><div class="hero">'+a.svg+"<div><b>"+esc(a.label)+"</b> · "+esc(a.maker)+"<br>"+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'</div></div><label>'+T.bot_token+'<input type="password" id="v-'+k+'" placeholder="123456:AA…" autocomplete="off"></label><div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+'</button><span class="r" id="r-'+k+'"></span></div></div>'}).join(""):'<p class="mut">'+T.s4_none+"</p>");wire(P)}
-if(step===4){P.innerHTML="<h2>"+T.s5_h+'</h2><p class="mut">'+T.s5_p+"</p>"+Object.entries(D.dataCards).map(([k,c])=>{const f=F(k);return '<div class="box"><b>'+esc(c.label)+"</b> "+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'<br><a href="'+c.url+'" target="_blank" rel="noopener">'+T.where+' ↗</a><ol class="steps">'+c.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(k==="GDRIVE_SA_JSON"?'<textarea id="v-'+k+'" rows="4" placeholder="{ &quot;type&quot;: &quot;service_account&quot;, … }"></textarea>':'<input type="password" id="v-'+k+'" placeholder="ntn_…" autocomplete="off">')+'<div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+"</button>"+(f.from==="page"?'<button data-c="'+k+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+k+'"></span></div></div>'}).join("");wire(P)}
+if(step===4){P.innerHTML="<h2>"+T.s5_h+'</h2><p class="mut">'+T.s5_p+"</p>"+Object.entries(D.dataCards).map(([k,c])=>{const f=F(k);return '<div class="box"><b>'+esc(c.label)+"</b> "+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'<br><a href="'+c.url+'" target="_blank" rel="noopener">'+T.where+' ↗</a><ol class="steps">'+c.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(k==="GDRIVE_SA_JSON"?'<textarea id="v-'+k+'" rows="4" placeholder="{ &quot;type&quot;: &quot;service_account&quot;, … }"></textarea>':'<input type="password" id="v-'+k+'" placeholder="ntn_…" autocomplete="off">')+'<div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+"</button>"+(f.from==="page"?'<button data-c="'+k+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+k+'"></span></div>'+(k==="NOTION_TOKEN"?'<label>'+T.save_page+'<input id="v-NOTION_SAVE_PAGE" placeholder="https://www.notion.so/…" value="'+esc(F("NOTION_SAVE_PAGE").value||"")+'"></label><div class="row"><button data-s="NOTION_SAVE_PAGE">'+T.save+'</button><span class="r" id="r-NOTION_SAVE_PAGE"></span></div>':"")+"</div>"}).join("");wire(P)}
 if(step===5){P.innerHTML="<h2>"+T.s6_h+'</h2><p class="mut">'+T.s6_p+"</p>"+
 "<h3>"+T.apv_h+"</h3>"+(S.approvals.length?S.approvals.map(a=>'<div class="box"><b>#'+a.id+" · "+esc(a.agent)+'</b> <span class="mut">'+esc(a.title||"")+"</span><p>"+esc(a.action)+'</p><div class="row"><button class="pri" data-apv="'+a.id+'" data-st="approved">'+T.approve+'</button><button data-apv="'+a.id+'" data-st="rejected">'+T.reject+"</button></div></div>").join(""):'<p class="mut">'+T.apv_none+"</p>")+
 "<h3>"+T.agent_new+"</h3>"+(S.groups.length?'<div class="box"><label>'+T.agent_group+'<select id="ag-chat">'+S.groups.map(g=>'<option value="'+esc(g.chat_id)+'">'+esc((g.title||"group")+" · "+g.pf)+"</option>").join("")+"</select></label><label>"+T.agent_name+'<input id="ag-name" placeholder="Pickle"></label><label>'+T.agent_role+'<select id="ag-role"><option value="write">read + write</option><option value="read">read only</option></select></label><div class="row"><button class="pri" id="ag-go">'+T.agent_create+'</button></div><div id="ag-out"></div></div>':'<p class="mut">'+T.s3_none+"</p>")+

@@ -46,6 +46,7 @@ globalThis.fetch = async (u, opt = {}) => {
     dataCalls.push(["notion", u, body]);
     assert.equal(opt.headers.authorization, "Bearer ntn_test");
     if (u.endsWith("/search")) return ok({ results: [{ id: "p1", url: "https://notion.so/p1", properties: { Name: { type: "title", title: [{ plain_text: "12월 회의록" }] } } }] });
+    if (u.endsWith("/v1/pages") && opt.method === "POST") return ok({ id: "newpage", url: "https://www.notion.so/newpage" });
     if (u.includes("/blocks/p1/children")) return ok({ results: [{ type: "paragraph", paragraph: { rich_text: [{ plain_text: "결정: 1월에 출시" }] } }, { type: "image", image: {} }] });
   }
   if (u === "https://oauth2.googleapis.com/token") {
@@ -908,5 +909,31 @@ await t("web room: spending guards apply (daily limit)", async () => {
   await roomPost("/admin/room/send", { text: "claude, 또" });
   assert.equal(aiCalls.length, 0);
   if (keep === undefined) db.prepare("DELETE FROM settings WHERE k = 'cfg:DAILY_AI_CALLS'").run(); else db.prepare("UPDATE settings SET v = ? WHERE k = 'cfg:DAILY_AI_CALLS'").run(keep);
+});
+// ---- v0.8: save AI answers to the owner's Notion ----
+await t("\"노션에 저장\" (owner) saves the latest AI answers as a Notion page; others cannot", async () => {
+  const keepN = env.NOTION_TOKEN; env.NOTION_TOKEN = "ntn_test"; dataCalls.length = 0;
+  await upd(-900, OWNER, "클로드, 이번 주 할 일 정리해 줘");
+  await upd(-900, OTHER, "노션에 저장"); assert.match(last(), /주인만/);
+  await upd(-900, OWNER, "노션에 저장");
+  const pg = dataCalls.find((c) => c[0] === "notion" && c[1].endsWith("/v1/pages"));
+  assert.ok(pg, "page created"); assert.equal(pg[2].parent.page_id, "p1");
+  assert.match(JSON.stringify(pg[2].children), /Claude/); assert.match(JSON.stringify(pg[2].children), /이번 주 할 일/);
+  assert.match(last(), /노션에 저장했어요/); assert.match(last(), /notion\.so\/newpage/);
+  env.NOTION_TOKEN = keepN;
+});
+await t("save to notion without Notion connected says how to connect", async () => {
+  const keepN = env.NOTION_TOKEN; delete env.NOTION_TOKEN;
+  await upd(-900, OWNER, "save to notion"); assert.match(last(), /노션이 아직 연결되지|Notion is not connected/);
+  env.NOTION_TOKEN = keepN;
+});
+await t("web room: owner can save to Notion too", async () => {
+  const keepN = env.NOTION_TOKEN; env.NOTION_TOKEN = "ntn_test"; dataCalls.length = 0;
+  await roomPost("/admin/room/send", { text: "claude, 회의 요약" });
+  await roomPost("/admin/room/send", { text: "save to notion" });
+  assert.ok(dataCalls.some((c) => c[1].endsWith("/v1/pages")));
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  assert.ok(m.msgs.some((x) => x.source === "sys" && /notion\.so\/newpage/.test(x.text)));
+  env.NOTION_TOKEN = keepN;
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);
