@@ -1,4 +1,4 @@
-# ai-room troubleshooting
+# Hanbang troubleshooting
 
 Check in this order: `deploy.sh status <dir>` → the symptom below → `npx wrangler tail` in `<dir>` while sending a test message (shows live logs and errors).
 

@@ -1,14 +1,14 @@
 ---
-name: ai-room
-description: Set up, update or fix the user's own Telegram group where people and several AIs (Claude, Gemini, GPT, plus their own agents like Claude Code) talk together, can read the user's own Notion and Google Drive, and need the owner's button approval for risky actions, all self-hosted on the user's free Cloudflare account. Use when the user asks to make an AI group chat or AI team room, put AIs in a Telegram group, install or update Hanbang (한방) / ai-room, or connect an agent or their Notion/Drive to their room.
+name: hanbang
+description: Set up, update or fix Hanbang: the user's own Telegram, Discord or LINE group where people and several AIs (Claude, Gemini, GPT, plus their own agents like Claude Code) talk together, can read the user's own Notion and Google Drive, and need the owner's button approval for risky actions, all self-hosted on the user's free Cloudflare account. Use when the user asks to make an AI group chat or AI team room, put AIs in a Telegram group, install or update Hanbang (한방), or connect an agent or their Notion/Drive to their room.
 ---
 
-# Hanbang (한방, skill name ai-room): AI group chat on Telegram, self-hosted
+# Hanbang (한방): AI group chat on Telegram, Discord and LINE, self-hosted
 
 What the user gets, all on their own Cloudflare account (Workers + D1, free plan is enough) with their own keys:
 
 - A **step-by-step setup page** (`/settings` in the bot → private link): pick AI characters from a catalog (Claude, Gemini, GPT, DeepSeek, Grok, Mistral, Upstage Solar, Kimi, Qwen, Perplexity, plus up to 2 custom OpenAI-compatible AIs), paste each API key with built-in "where to get it" steps, check the key, choose a model, pause an AI. Keys are encrypted in the user's own D1.
-- The page shows each AI as a simple original buddy face (one shape, two dots, a smile) with a one-line description. ai-room ships no company logos; users pick their own bot names and pictures in @BotFather.
+- The page shows each AI as a simple original buddy face (one shape, two dots, a smile) with a one-line description. Hanbang ships no company logos; users pick their own bot names and pictures in @BotFather.
 - A Telegram group where "클로드 …", "제미나이 …", "지피티 …", "딥시크 …", "솔라 …" or "다들 …" / "everyone …" calls those AIs. They answer in order; later AIs see earlier answers.
 - Optional: each AI speaks from **its own bot account** (own name and picture), so the group looks like a real team.
 - Optional: the AIs read **the owner's own Notion and Google Drive**, read only, only for the owner, only in groups where the owner turned it on.
