@@ -53,22 +53,19 @@ const BUDDY = {
 };
 
 
-// Bangi: Hanbang's own mascot (an original speech-bubble character). Used for the app icon and the "app" avatar.
-const BANGI_BODY = `<path d="M60 16c27 0 48 18 48 42s-21 42-48 42c-6 0-11.5-.9-16.6-2.5L22 106l5-18C17.5 80 12 70 12 58 12 34 33 16 60 16z" fill="#FFC9A3"/>` +
-  `<ellipse cx="40" cy="36" rx="10" ry="6" fill="#fff" opacity=".55" transform="rotate(-25 40 36)"/>` +
-  `<circle cx="46" cy="56" r="5.5" fill="#17151c"/><circle cx="74" cy="56" r="5.5" fill="#17151c"/>` +
-  `<circle cx="47.8" cy="54" r="1.8" fill="#fff"/><circle cx="75.8" cy="54" r="1.8" fill="#fff"/>` +
-  `<ellipse cx="35" cy="67" rx="6.5" ry="3.8" fill="#FF8FA3" opacity=".6"/><ellipse cx="85" cy="67" rx="6.5" ry="3.8" fill="#FF8FA3" opacity=".6"/>` +
-  `<path d="M54 68q6 5.5 12 0" stroke="#17151c" stroke-width="3" fill="none" stroke-linecap="round"/>`;
+// Bangi: Hanbang's own mascot (an original little mushroom). Used for the app icon and the "app" avatar.
+const BANGI_BODY = `<rect x="41" y="62" width="38" height="44" rx="15" fill="#FCE4C8"/><path d="M48 70v20M60 71v24M72 70v20" stroke="#E8C79F" stroke-width="2.5" stroke-linecap="round"/><path d="M14 62C14 34 35 16 60 16s46 18 46 46c0 6-5 9-11 9H25c-6 0-11-3-11-9z" fill="#FF9E7A"/><ellipse cx="38" cy="32" rx="10" ry="6" fill="#fff" opacity=".5" transform="rotate(-30 38 32)"/><circle cx="46" cy="47" r="5.5" fill="#17151c"/><circle cx="74" cy="47" r="5.5" fill="#17151c"/><circle cx="47.8" cy="45" r="1.8" fill="#fff"/><circle cx="75.8" cy="45" r="1.8" fill="#fff"/><ellipse cx="34" cy="57" rx="6.5" ry="3.6" fill="#FF6F8B" opacity=".55"/><ellipse cx="86" cy="57" rx="6.5" ry="3.6" fill="#FF6F8B" opacity=".55"/><path d="M54 58q6 5.5 12 0" stroke="#17151c" stroke-width="3" fill="none" stroke-linecap="round"/>`;
 const sparkles = (a, b) => `<path d="M94 2l2.8 8.2L105 13l-8.2 2.8L94 24l-2.8-8.2L83 13l8.2-2.8z" fill="${a}"/>` +
   `<path d="M110 26l1.4 4.1 4.1 1.4-4.1 1.4-1.4 4.1-1.4-4.1-4.1-1.4 4.1-1.4z" fill="${b}"/>`;
-// Full-bleed square for home-screen icons (the phone rounds the corners itself).
+// Home-screen icon: plain white square (iPhone turns a see-through background black, so it cannot be empty).
+// Bangi alone, see-through: bangiSvg().
 export function bangiIconSvg(size = 512) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}"><rect width="120" height="120" fill="#5b3fd6"/>` +
-    `<g transform="translate(13 15) scale(.78)">${BANGI_BODY}${sparkles("#FFE27A", "#ffffff")}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}"><rect width="120" height="120" fill="#ffffff"/>` +
+    `<g transform="translate(13 15) scale(.78)">${BANGI_BODY}${sparkles("#5b3fd6", "#8f7ae8")}</g></svg>`;
 }
+export function bangiSvg(size = 120) { return bangiAvatar(size); }
 function bangiAvatar(size) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}" role="img" aria-label="Hanbang"><rect width="120" height="120" rx="30" fill="#f1edff"/>` +
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="${size}" height="${size}" role="img" aria-label="Hanbang">` +
     `<g transform="translate(9 9) scale(.85)">${BANGI_BODY}${sparkles("#5b3fd6", "#8f7ae8")}</g></svg>`;
 }
 
