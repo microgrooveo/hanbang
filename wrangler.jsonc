@@ -6,5 +6,8 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "d1_databases": [{ "binding": "DB", "database_name": "hanbang-db" }],
-  "triggers": { "crons": ["17 3 * * *"] }
+  "triggers": { "crons": ["17 3 * * *"] },
+  // Run near a US cloud region: some AI services (e.g. Google Gemini) refuse calls from a few countries
+  // and nearby data centers, which would otherwise break the AI for users there.
+  "placement": { "region": "gcp:us-central1" }
 }
