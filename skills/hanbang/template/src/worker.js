@@ -617,6 +617,7 @@ function systemPrompt(p, lang, step = {}) {
 const MAX_OUT = 800; // answer length cap per call (cost guard)
 // If a provider says the model does not exist (renamed or retired), switch once to a model this key can use and remember it.
 async function callProvider(env, p, transcript, lang, refs, step = {}) {
+  const t0 = Date.now(); // the whole answer must fit in one invocation's ~30 s, so retries only start early
   // No model saved yet (e.g. the key was saved while the key check failed): pick one now from what this key can use.
   if (!p.model && p.keyField && p.modelField) {
     const t = await testField(env, p.keyField).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
@@ -632,7 +633,7 @@ async function callProvider(env, p, transcript, lang, refs, step = {}) {
   } catch (e) {
     const msg = String((e && e.message) || e);
     // Busy model (503 / overloaded / high demand): wait a moment and retry, then try another model this key can use.
-    if (/HTTP (503|529)\b|overloaded|high demand|temporarily unavailable|UNAVAILABLE/i.test(msg)) {
+    if (/HTTP (503|529)\b|overloaded|high demand|temporarily unavailable|UNAVAILABLE/i.test(msg) && Date.now() - t0 < 8000) {
       await new Promise((r) => setTimeout(r, 1500));
       try { return await callProviderOnce(env, p, transcript, lang, refs, step); } catch (e2) {
         if (!p.keyField) throw e2;
