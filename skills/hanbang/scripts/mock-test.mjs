@@ -959,4 +959,10 @@ await t("web room: owner can save to Notion too", async () => {
   assert.ok(m.msgs.some((x) => x.source === "sys" && /notion\.so\/newpage/.test(x.text)));
   env.NOTION_TOKEN = keepN;
 });
+await t("Gemini 3 is asked to think low (fast chat answers)", async () => {
+  const g = mod._test.geminiThinking;
+  assert.equal(g("gemini-3.8-flash").thinkingConfig.thinkingLevel, "low");
+  assert.equal(g("gemini-2.5-flash").thinkingConfig.thinkingBudget, 0);
+  assert.deepEqual(g("gemini-2.5-pro"), {});
+});
 console.log(`\n${pass} passed (v${mod.VERSION})`);

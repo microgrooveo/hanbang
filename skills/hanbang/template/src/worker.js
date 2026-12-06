@@ -668,7 +668,7 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   if (p.kind === "gemini") {
     const r = await postJSON(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`,
       { "x-goog-api-key": p.key },
-      { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: MAX_OUT * 2 } });
+      { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: MAX_OUT * 2, ...geminiThinking(p.model) } });
     await recordUsage(env, p, r.usageMetadata && r.usageMetadata.promptTokenCount, r.usageMetadata && r.usageMetadata.candidatesTokenCount);
     const parts = (((r.candidates || [])[0] || {}).content || {}).parts || [];
     return parts.map((x) => x.text || "").join("").trim();
@@ -695,6 +695,13 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   return null;
 }
 
+// Gemini 3 models think hard by default ("high"), which is slow for chat. Keep thinking low so answers come fast.
+function geminiThinking(model) {
+  const m = String(model || "");
+  if (/gemini-[3-9]/.test(m)) return { thinkingConfig: { thinkingLevel: "low" } };
+  if (/gemini-2\.5-flash/.test(m)) return { thinkingConfig: { thinkingBudget: 0 } };
+  return {};
+}
 const AI_TIMEOUT_MS = 25000; // stay inside the 30 s an invocation may keep working after its response
 async function postJSON(u, headers, body) {
   let res;
@@ -1099,4 +1106,4 @@ const API = { whoIsCalled, offCalled, startRun, activeProviders, aiList, dataSou
 function lineTimeUp(env) { return PF.lineTimeUp(env); }
 async function flushLine(env) { return PF.flushLine(env); }
 
-export const _test = { mdToTgHtml, whoIsCalled, offCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
+export const _test = { geminiThinking, mdToTgHtml, whoIsCalled, offCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
