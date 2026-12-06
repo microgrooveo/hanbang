@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0: easy install (found in the first real install)
+- **No-terminal install:** a "Deploy to Cloudflare" button. Cloudflare creates the database and deploys; the user makes up a setup password and signs in. No Git, Node.js, terminal or files.
+- **No file editing:** the Telegram bot token is pasted on the setup page (Connect). The settings file is optional.
+- **No copying links from a terminal:** the installer opens the setup page in the browser (`deploy.sh install`, `deploy.sh link`).
+- **One tap to become the owner:** "Open Telegram → Start" (a `t.me/<bot>?start=claim_…` link) instead of typing `/claim <code>`.
+- **No `/bind`:** when the owner adds the bot to a group (button on the setup page), the group connects by itself. Anyone else adding the bot gets a "not connected" note.
+- **Privacy-mode check:** if the bot cannot read normal group messages, the group and the page say exactly how to fix it.
+- **Model self-repair:** a saved key keeps its model only if the key can use it; a "model not found" answer switches once to a working model and remembers it.
+- Setup page sign-in with the setup password (rate-limited, 12+ characters required); `/` opens setup; tables are created on first use.
+- MIT license and a disclaimer in the README.
+
 ## 0.6.0 — Discord, LINE, Japanese, leader mode, spending guard
 - **Discord**: slash commands `/ask` and `/hanbang`, signed interactions (Ed25519 + 5-minute replay window), approval buttons, AI answers can never @mention anyone.
 - **LINE**: signed webhook (HMAC), natural chat in groups, every round answered in ONE free reply with each AI's name as the sender; paid push off by default; at most 2 AIs per LINE round so answers fit the free reply window.

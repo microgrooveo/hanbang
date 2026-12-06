@@ -32,7 +32,7 @@ const D1 = {
       async run() { const r = db.prepare(sql).run(...args); return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } }; },
     };
     return st;
-  },
+  },  async batch(list) { return Promise.all(list.map((st) => st.run())); },
 };
 
 const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = [];
@@ -97,7 +97,7 @@ globalThis.fetch = async (u, opt = {}) => {
 };
 
 const env = {
-  DB: D1, TG_TOKEN: "t", TG_WEBHOOK_SECRET: "hooksecret", ADMIN_KEY: "adminkey123",
+  DB: D1, TG_TOKEN: "t", TG_WEBHOOK_SECRET: "hooksecret", ADMIN_KEY: "adminkey12345",
   ANTHROPIC_API_KEY: "a", GEMINI_API_KEY: "g", CLAUDE_MODEL: "c", GEMINI_MODEL: "gm", OPENAI_MODEL: "o",
   CONTEXT_N: "30", MAX_AI_REPLIES_PER_HOUR: "60", ROUNDS_PER_USER_10MIN: "100000", DAILY_AI_CALLS: "100000", MAX_AIS_PER_ROUND: "10",
 };
@@ -132,11 +132,11 @@ await t("bad webhook secret → 403", async () => {
 await t("setup needs admin key", async () => { assert.equal((await call("/setup?k=wrong")).status, 403); });
 let claim;
 await t("setup: webhook (with buttons), commands, claim code, version", async () => {
-  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
   assert.equal(r.webhook_ok, true); assert.equal(r.version, mod.VERSION);
   assert.deepEqual(r.ais, ["Claude", "Gemini"]);
   const wh = tgCalls.find((c) => c[0] === "setWebhook")[1];
-  assert.deepEqual(wh.allowed_updates, ["message", "callback_query"]);
+  assert.deepEqual(wh.allowed_updates, ["message", "callback_query", "my_chat_member"]);
   assert.ok(tgCalls.some((c) => c[0] === "setMyCommands"));
   claim = r.claim_command.split(" ")[1];
 });
@@ -362,7 +362,7 @@ await t("wizard page: steps, AI characters, CSP, no secrets", async () => {
   assert.equal(r.status, 200); assert.match(r.headers.get("content-security-policy"), /default-src 'none'/);
   const h = await r.text();
   for (const w of ["DeepSeek", "Solar", "Perplexity", "Pickle", "Pick AIs", "platform.claude.com/settings/keys", "aistudio.google.com/apikey", "svg xmlns"]) assert.ok(h.includes(w), "missing " + w);
-  assert.ok(!h.includes("adminkey123") && !h.includes("hooksecret"));
+  assert.ok(!h.includes("adminkey12345") && !h.includes("hooksecret"));
   csrf = h.match(/"csrf":"([0-9a-f]+)"/)[1];
 });
 await t("POST without CSRF or from another origin → 403", async () => {
@@ -414,7 +414,7 @@ await t("clearing a page key removes it; /health lists AIs; logout ends session"
 // a fresh admin session for later tests
 let cookie2, csrf2;
 {
-  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
   const lr = await call(new URL(r.settings_link).pathname + new URL(r.settings_link).search);
   cookie2 = lr.headers.get("set-cookie").split(";")[0];
   csrf2 = (await (await call("/admin", { headers: { cookie: cookie2 } })).text()).match(/"csrf":"([0-9a-f]+)"/)[1];
@@ -521,7 +521,7 @@ await t("leader mode: plan → parts → conclusion with 3+ AIs", async () => {
 await t("nothing calls an AI without a person: agents, scheduled jobs, setup", async () => {
   aiCalls.length = 0;
   await worker.scheduled({}, env);
-  await call("/setup", { headers: { "x-admin-key": "adminkey123" } });
+  await call("/setup", { headers: { "x-admin-key": "adminkey12345" } });
   assert.equal(aiCalls.length, 0);
 });
 
@@ -690,7 +690,7 @@ await t("setup page: agent link shown once, revocable; bad names refused", async
 });
 await t("install without Telegram: /setup still gives a setup link", async () => {
   const tok = env.TG_TOKEN; delete env.TG_TOKEN;
-  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey12345" } })).json();
   assert.equal(r.telegram, "off"); assert.match(r.settings_link, /\/admin\/login\?t=/);
   env.TG_TOKEN = tok;
 });
@@ -718,5 +718,133 @@ await t("supergroup migration keeps binding", async () => {
 await t("scheduled cleanup runs", async () => { await worker.scheduled({}, env); });
 await t("/unbind stops AIs", async () => {
   await upd(GROUP, OWNER, "/unbind"); aiCalls.length = 0; await upd(GROUP, OTHER, "클로드 있어?"); assert.equal(aiCalls.length, 0);
+});
+// ---- v0.7: no file editing, one-tap owner, auto group connect, model self-repair ----
+const getS = (k) => (db.prepare("SELECT v FROM settings WHERE k = ?").get(k) || {}).v;
+const mcm = (chatId, fromId, oldS, newS) => call("/tg", { method: "POST", headers: H, body: JSON.stringify({ update_id: uid++,
+  my_chat_member: { chat: { id: chatId, type: "group", title: "새 방" }, from: { id: fromId, first_name: "x", language_code: "ko" },
+    old_chat_member: { status: oldS }, new_chat_member: { status: newS } } }) });
+let pageClaimUrl;
+await t("Telegram from the setup page: token saved encrypted, webhook + one-tap owner link", async () => {
+  db.prepare("DELETE FROM settings WHERE k = 'owner_id'").run();
+  tgCalls.length = 0;
+  const sv = await (await adm2("/admin/save", { TG_TOKEN: "123:pagetok" })).json(); assert.equal(sv.ok, true);
+  assert.doesNotMatch(JSON.stringify(db.prepare("SELECT ct FROM secrets WHERE k = 'TG_TOKEN'").get()), /pagetok/);
+  const r = await (await adm2("/admin/platform", { pf: "tg" })).json();
+  assert.equal(r.ok, true); assert.equal(r.bot, "@test_room_bot");
+  assert.match(r.claim_url, /^https:\/\/t\.me\/test_room_bot\?start=claim_[A-Za-z0-9_-]+$/);
+  assert.match(r.group_url, /startgroup=hanbang$/);
+  const wh = tgCalls.find((c) => c[0] === "setWebhook");
+  assert.equal(wh[2], "123:pagetok"); assert.equal(wh[1].secret_token, "hooksecret"); assert.ok(wh[1].allowed_updates.includes("my_chat_member"));
+  assert.ok(tgCalls.some((c) => c[0] === "setMyCommands"));
+  pageClaimUrl = r.claim_url;
+});
+await t("wrong bot token on the page gives a clear error", async () => {
+  const f = globalThis.fetch;
+  globalThis.fetch = async (u, o) => u.includes("/botbadtok/getMe") ? new Response(JSON.stringify({ ok: false }), { status: 401 }) : f(u, o);
+  await adm2("/admin/save", { TG_TOKEN: "badtok" });
+  const r = await (await adm2("/admin/platform", { pf: "tg" })).json();
+  assert.equal(r.ok, false); assert.match(r.error, /rejected the token/);
+  globalThis.fetch = f;
+  await adm2("/admin/save", { TG_TOKEN: "123:pagetok" });
+});
+await t("/start claim_<code> (one tap) makes the owner; wrong or reused code does not", async () => {
+  const r = await (await adm2("/admin/platform", { pf: "tg" })).json();
+  const code = r.claim_url.split("start=")[1];
+  await upd(OTHER, OTHER, "/start claim_wrong", "private"); assert.equal(getS("owner_id"), undefined);
+  await upd(OWNER, OWNER, "/start " + code, "private");
+  assert.equal(getS("owner_id"), String(OWNER)); assert.match(last(), /startgroup=hanbang/);
+  await upd(OTHER, OTHER, "/start " + code, "private"); assert.equal(getS("owner_id"), String(OWNER));
+});
+await t("owner adds the bot to a group → connected without /bind; stranger adding it → stays closed", async () => {
+  await mcm(-900, OWNER, "left", "member");
+  assert.ok(db.prepare("SELECT chat_id FROM chats WHERE chat_id = '-900'").get()); assert.match(last(), /연결했어요/);
+  await mcm(-901, OTHER, "left", "member");
+  assert.equal(db.prepare("SELECT chat_id FROM chats WHERE chat_id = '-901'").get(), undefined); assert.match(last(), /아직 연결되지 않았어요/);
+  aiCalls.length = 0; await upd(-901, OTHER, "클로드 안녕"); assert.equal(aiCalls.length, 0);
+  aiCalls.length = 0; await upd(-900, OWNER, "클로드 안녕"); assert.equal(aiCalls.length, 1);
+});
+await t("bot can't read group messages → the join message says how to fix it", async () => {
+  await mcm(-902, OWNER, "left", "member"); assert.match(last(), /setprivacy/);
+});
+await t("/start from a startgroup link stays quiet in the group", async () => {
+  const n = sent.length; await upd(-900, OWNER, "/start@test_room_bot hanbang"); assert.equal(sent.length, n);
+});
+await t("renamed model: switches once to a model the key can use and remembers it", async () => {
+  const f = globalThis.fetch; let tries = 0;
+  globalThis.fetch = async (u, o) => {
+    if (u === "https://api.anthropic.com/v1/messages") { tries++; const b = JSON.parse(o.body);
+      if (b.model !== "claude-sonnet-x") return new Response(JSON.stringify({ error: { type: "not_found_error", message: `model: ${b.model}` } }), { status: 404 }); }
+    return f(u, o);
+  };
+  db.prepare("DELETE FROM settings WHERE k = 'cfg:CLAUDE_MODEL'").run();
+  await upd(-900, OWNER, "클로드 안녕");
+  assert.equal(tries, 2); assert.equal(getS("cfg:CLAUDE_MODEL"), "claude-sonnet-x"); assert.match(last(), /클로드 답변/);
+  globalThis.fetch = f;
+});
+await t("saving an AI key replaces a default model the key cannot use", async () => {
+  db.prepare("DELETE FROM settings WHERE k = 'cfg:CLAUDE_MODEL'").run();
+  await adm2("/admin/save", { ANTHROPIC_API_KEY: "sk-ant-new" });
+  assert.equal(getS("cfg:CLAUDE_MODEL"), "claude-sonnet-x");
+});
+await t("webhook secret works without TG_WEBHOOK_SECRET in the settings file", async () => {
+  const keep = env.TG_WEBHOOK_SECRET; delete env.TG_WEBHOOK_SECRET;
+  const derived = settingsMod._test ? null : null;
+  assert.equal((await call("/tg", { method: "POST", headers: { ...H, "x-telegram-bot-api-secret-token": "hooksecret" }, body: "{}" })).status, 403);
+  const r = await (await adm2("/admin/platform", { pf: "tg" })).json(); assert.equal(r.ok, true);
+  const sec = tgCalls.filter((c) => c[0] === "setWebhook").pop()[1].secret_token;
+  assert.match(sec, /^[0-9a-f]{48}$/);
+  assert.equal((await call("/tg", { method: "POST", headers: { ...H, "x-telegram-bot-api-secret-token": sec }, body: JSON.stringify({ update_id: uid++ }) })).status, 200);
+  env.TG_WEBHOOK_SECRET = keep;
+});
+// ---- v0.7: one-click (Deploy button) install ----
+await t("tables are created on first request (no migration step) and match schema.sql", async () => {
+  const core = await import(root + "/template/src/core.js");
+  const fresh = new DatabaseSync(":memory:");
+  const FD1 = { prepare(q) { let a = []; const st = { bind(...x) { a = x; return st; }, async first() { return fresh.prepare(q).get(...a) ?? null; }, async all() { return { results: fresh.prepare(q).all(...a) }; }, async run() { fresh.prepare(q).run(...a); return { meta: {} }; } }; return st; }, async batch(l) { return Promise.all(l.map((s) => s.run())); } };
+  await core.ensureSchema({ DB: FD1 }, true);
+  const want = [...fs.readFileSync(root + "/template/schema.sql", "utf8").matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1]).sort();
+  const got = fresh.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map((r) => r.name).sort();
+  assert.deepEqual(got, want);
+});
+await t("opening the worker address goes to setup", async () => {
+  const r = await call("/"); assert.equal(r.status, 302); assert.match(r.headers.get("location"), /\/admin$/);
+});
+await t("setup page sign-in with the password chosen at deploy; wrong ones are limited", async () => {
+  const page = await call("/admin", { headers: { "accept-language": "ko-KR" } });
+  assert.equal(page.status, 401); const h = await page.text();
+  assert.match(h, /설정 비밀번호/); assert.match(page.headers.get("content-security-policy"), /form-action 'self'/);
+  const form = (pw, origin = O) => call("/admin/password", { method: "POST", headers: { origin, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ pw, lang: "ko" }) });
+  assert.equal((await form("adminkey12345", "https://evil.example")).status, 403);
+  const bad = await form("nope"); assert.equal(bad.status, 401); assert.match(await bad.text(), /틀렸어요/);
+  const ok = await form("adminkey12345"); assert.equal(ok.status, 303);
+  const ck = ok.headers.get("set-cookie"); assert.match(ck, /HttpOnly; Secure; SameSite=Lax/);
+  assert.equal((await call("/admin", { headers: { cookie: ck.split(";")[0] } })).status, 200);
+  for (let i = 0; i < 10; i++) await form("nope" + i);
+  assert.equal((await form("adminkey12345")).status, 429);
+  db.prepare("DELETE FROM audit WHERE action = 'login_fail'").run();
+});
+await t("short setup password → password sign-in stays off", async () => {
+  const keep = env.ADMIN_KEY; env.ADMIN_KEY = "short";
+  const h = await (await call("/admin", { headers: { "accept-language": "en" } })).text(); assert.match(h, /shorter than 12/); assert.doesNotMatch(h, /<form/);
+  const r = await call("/admin/password", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ pw: "short" }) });
+  assert.equal(r.status, 401); env.ADMIN_KEY = keep;
+});
+await t("no password set yet → the page says exactly where to set it", async () => {
+  const keep = env.ADMIN_KEY; delete env.ADMIN_KEY;
+  const h = await (await call("/admin", { headers: { "accept-language": "en" } })).text(); assert.match(h, /ADMIN_KEY/); assert.match(h, /Variables and Secrets/);
+  env.ADMIN_KEY = keep;
+});
+await t("without a SELF binding, AI turns chain through ctx.exports (one invocation per AI)", async () => {
+  const keep = env.SELF; delete env.SELF; let loops = 0;
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p), exports: { default: { fetch: async (req, init) => { loops++; const r = await worker.fetch(req instanceof Request ? req : new Request(req, init), env, ctx); return r; } } } };
+  aiCalls.length = 0;
+  const body = JSON.stringify({ update_id: uid++, message: { message_id: 1, chat: { id: -900, type: "group", title: "x" }, from: { id: OWNER, first_name: "주인", language_code: "ko" }, text: "클로드, 제미나이, 다들 생각?" } });
+  settingsMod.invalidateConfig();
+  await worker.fetch(new Request(O + "/tg", { method: "POST", headers: H, body }), env, ctx);
+  for (let i = 0; i < 20 && waits.length; i++) await Promise.all(waits.splice(0));
+  assert.ok(loops >= 1, "loopback used"); assert.ok(aiCalls.length >= 2);
+  if (keep) env.SELF = keep;
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);

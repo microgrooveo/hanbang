@@ -3,6 +3,50 @@ import { L } from "./i18n.js";
 
 export const ENC = new TextEncoder();
 export const APPROVAL_TTL = 24 * 3600;
+// Commands shown in Telegram's "/" menu (set at install and when Telegram is activated on the setup page).
+export const TG_COMMANDS = [
+  { command: "help", description: "How to use" },
+  { command: "bind", description: "Connect this group (owner)" },
+  { command: "settings", description: "Pick AIs, add API keys (owner)" },
+  { command: "agent", description: "External AI link (owner)" },
+  { command: "log", description: "Activity log (owner)" },
+  { command: "data", description: "Use my Notion/Drive on|off (owner)" },
+  { command: "feedback", description: "Tell us what to improve" },
+  { command: "lang", description: "en | ja | ko" },
+];
+export async function tgCall(token, method, payload) {
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload || {}), signal: AbortSignal.timeout(15000),
+    });
+    return await r.json();
+  } catch (e) { return { ok: false, description: String(e.message || e) }; }
+}
+
+// Database tables, created on first use, so a one-click (Deploy button) install needs no migration step.
+// Generated from ../schema.sql; the mock test checks that the two match.
+export const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS settings ( k TEXT PRIMARY KEY, v TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS chats ( chat_id TEXT PRIMARY KEY, title TEXT, bound_at INTEGER NOT NULL, lang TEXT NOT NULL DEFAULT 'en', data_on INTEGER NOT NULL DEFAULT 0 )",
+  "CREATE TABLE IF NOT EXISTS messages ( id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, tg_msg_id INTEGER, ts INTEGER NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS idx_messages_chat ON messages(chat_id, id)",
+  "CREATE TABLE IF NOT EXISTS agents ( key_hash TEXT PRIMARY KEY, name TEXT NOT NULL, chat_id TEXT NOT NULL, created_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'write' )",
+  "CREATE TABLE IF NOT EXISTS approvals ( id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, agent TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', tg_msg_id INTEGER, decided_by TEXT, created_at INTEGER NOT NULL, decided_at INTEGER )",
+  "CREATE INDEX IF NOT EXISTS idx_approvals_chat ON approvals(chat_id, id)",
+  "CREATE TABLE IF NOT EXISTS audit ( id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT, ts INTEGER NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS idx_audit_chat ON audit(chat_id, id)",
+  "CREATE TABLE IF NOT EXISTS seen_updates ( update_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS secrets ( k TEXT PRIMARY KEY, iv TEXT NOT NULL, ct TEXT NOT NULL, hint TEXT, updated_at INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS sessions ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en', exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )",
+  "CREATE TABLE IF NOT EXISTS usage ( day TEXT NOT NULL, provider TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider) )",
+  "CREATE TABLE IF NOT EXISTS seen_events ( id TEXT PRIMARY KEY, ts INTEGER NOT NULL )"
+  ];
+let schemaReady = false;
+export async function ensureSchema(env, force = false) {
+  if ((schemaReady && !force) || !env.DB) return;
+  await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
+  schemaReady = true;
+}
 
 export function now() { return Math.floor(Date.now() / 1000); }
 export function randomKey(bytes) {

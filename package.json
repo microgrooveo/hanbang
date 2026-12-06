@@ -1,0 +1,21 @@
+{
+  "name": "hanbang",
+  "version": "0.7.0",
+  "private": true,
+  "description": "People and many AIs in one Telegram, Discord or LINE group. Self-hosted on your own free Cloudflare account.",
+  "license": "MIT",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "node --no-warnings skills/hanbang/scripts/mock-test.mjs"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ADMIN_KEY": {
+        "description": "**Your setup password.** Make one up (12+ characters) and write it down: you type it to open your Hanbang setup page. It also locks the API keys you save, so **do not change it later**."
+      },
+      "DB": {
+        "description": "Hanbang's own database (messages, settings, encrypted keys). Created for you; keep the default name."
+      }
+    }
+  }
+}

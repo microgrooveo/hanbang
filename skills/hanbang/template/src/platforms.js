@@ -7,7 +7,7 @@
 // LINE_ALLOW_PUSH, so Hanbang never spends LINE message quota on its own.
 
 import { L, langOf } from "./i18n.js";
-import { ENC, now, safeEq, chunk, getSetting, setSetting, audit, saveMsg, ownerKey, newClaimCode, tryClaim, decideApproval } from "./core.js";
+import { ENC, now, safeEq, chunk, getSetting, setSetting, audit, saveMsg, ownerKey, newClaimCode, tryClaim, decideApproval, TG_COMMANDS, tgCall } from "./core.js";
 import { activeAIs } from "./ais.js";
 import { createLoginLink } from "./settings.js";
 
@@ -308,6 +308,23 @@ export async function handleLine(req, env, ctx, api) {
 // ---------- activation from the setup page ----------
 
 export async function activatePlatform(env, pf, origin) {
+  if (pf === "tg") {
+    const tok = String(env.TG_TOKEN || "").trim();
+    if (!tok) return { ok: false, error: "Paste the bot token from @BotFather first" };
+    const me = await tgCall(tok, "getMe");
+    if (!me.ok) return { ok: false, error: "Telegram rejected the token. Copy it again from @BotFather." };
+    const w = await tgCall(tok, "setWebhook", { url: `${origin}/tg`, secret_token: env.TG_WEBHOOK_SECRET,
+      allowed_updates: ["message", "callback_query", "my_chat_member"], drop_pending_updates: true });
+    if (!w.ok) return { ok: false, error: `Telegram: ${w.description || "setWebhook failed"}` };
+    await tgCall(tok, "setMyCommands", { commands: TG_COMMANDS });
+    const u = me.result.username;
+    await setSetting(env, "bot_username", u);
+    const owner = await getSetting(env, ownerKey("tg"));
+    const code = owner ? null : await newClaimCode(env, "tg");
+    return { ok: true, bot: `@${u}`, privacy_ok: !!me.result.can_read_all_group_messages,
+      claim_url: code ? `https://t.me/${u}?start=claim_${code}` : null, claim: code ? `/claim ${code}` : null,
+      group_url: `https://t.me/${u}?startgroup=hanbang` };
+  }
   if (pf === "dc") {
     if (!env.DISCORD_APP_ID || !env.DISCORD_PUBLIC_KEY || !env.DISCORD_BOT_TOKEN) return { ok: false, error: "Fill in Application ID, Public Key and Bot Token first" };
     const r = await discordRegister(env);

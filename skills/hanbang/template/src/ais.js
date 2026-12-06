@@ -108,5 +108,16 @@ export function activeAIs(cfg) {
 // Which model to preselect when a key is checked and no model was chosen yet.
 export function preferredModel(id, models) {
   const pref = { claude: /sonnet/, gemini: /flash(?!.*(lite|image|tts|live|audio))/, gpt: /mini|luna/, grok: /grok/, kimi: /kimi|moonshot/, solar: /solar-pro/, qwen: /qwen-plus|qwen/, mistral: /large-latest|medium/ }[id];
-  return (pref && models.find((m) => pref.test(m))) || models[0] || "";
+  const hits = pref ? models.filter((m) => pref.test(m)) : [];
+  return hits.length ? newestStable(hits) : models[0] || "";
+}
+// Highest version first; among equals prefer stable names (no preview/exp/dated suffix), then the shortest.
+function newestStable(list) {
+  const ver = (m) => (m.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+  const unstable = (m) => (/(preview|exp|experimental|beta|-\d{4}-?\d{2}|\d{8})/i.test(m) ? 1 : 0);
+  return [...list].sort((a, b) => {
+    const va = ver(a), vb = ver(b);
+    for (let i = 0; i < Math.max(va.length, vb.length, 1); i++) { const d = (vb[i] || 0) - (va[i] || 0); if (d) return d > 0 ? 1 : -1; if (i === 0) break; }
+    return unstable(a) - unstable(b) || a.length - b.length;
+  })[0];
 }

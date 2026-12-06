@@ -18,6 +18,7 @@ export const FIELDS = [
   { k: "NOTION_TOKEN", kind: "secret", test: "notion" },
   { k: "GDRIVE_SA_JSON", kind: "secret", test: "drive", multiline: true },
   // chat apps
+  { k: "TG_TOKEN", kind: "secret", test: "telegram" },
   { k: "DISCORD_APP_ID", kind: "plain", re: /^\d{5,25}$/ },
   { k: "DISCORD_PUBLIC_KEY", kind: "plain", re: /^[0-9a-fA-F]{64}$/ },
   { k: "DISCORD_BOT_TOKEN", kind: "secret", test: "discord" },
@@ -55,6 +56,8 @@ export async function withConfig(env) {
     console.log("config load", e.message); // tables may not exist yet during a first deploy
   }
   const cfg = { ...env, ...over };
+  // Telegram can be connected from the setup page, so the webhook secret does not have to come from the settings file.
+  if (!cfg.TG_WEBHOOK_SECRET && env.ADMIN_KEY) cfg.TG_WEBHOOK_SECRET = (await sha256(`tg-webhook:${env.ADMIN_KEY}`)).slice(0, 48);
   cache = { at: Date.now(), base: env, cfg };
   return cfg;
 }
@@ -109,8 +112,10 @@ export async function handleAdmin(req, env, url) {
       "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}`,
     } });
   }
+  // Password sign-in: the setup password is the ADMIN_KEY the owner chose when deploying (Deploy button or installer).
+  if (p === "/admin/password" && req.method === "POST") return passwordLogin(req, env, url);
   const sess = await session(env, req);
-  if (!sess) return notice("need_login", 401);
+  if (!sess) return signInPage(req, env, "", 401);
   if (p === "/admin" && req.method === "GET") return html(renderPage(sess, await state(env)));
   if (req.method === "POST") {
     if (req.headers.get("origin") !== url.origin || req.headers.get("x-csrf") !== sess.csrf) return json({ error: "forbidden" }, 403);
@@ -159,7 +164,7 @@ async function state(env) {
   const week = await env.DB.prepare("SELECT COALESCE(SUM(calls),0) AS calls FROM usage WHERE day >= ?").bind(new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10)).first();
   const approvals = ((await env.DB.prepare("SELECT a.id, a.agent, a.action, a.created_at, c.title FROM approvals a LEFT JOIN chats c ON c.chat_id = a.chat_id WHERE a.status = 'pending' AND a.created_at > ? ORDER BY a.id DESC LIMIT 20").bind(now() - 86400).all()).results || []);
   const platforms = {
-    tg: { on: !!env.TG_TOKEN, bot: await get("bot_username"), owner: !!(await get(ownerKey("tg"))) },
+    tg: { on: !!cfg.TG_TOKEN, bot: await get("bot_username"), owner: !!(await get(ownerKey("tg"))) },
     dc: { on: !!(cfg.DISCORD_APP_ID && cfg.DISCORD_PUBLIC_KEY && cfg.DISCORD_BOT_TOKEN), owner: !!(await get(ownerKey("dc"))) },
     ln: { on: !!(cfg.LINE_CHANNEL_SECRET && cfg.LINE_CHANNEL_TOKEN), owner: !!(await get(ownerKey("ln"))) },
   };
@@ -206,9 +211,10 @@ async function save(env, body) {
   for (const a of CATALOG) {
     if (a.kind === "app" || !changed.includes(a.keyField)) continue;
     const cfg = await withConfig(env);
-    if (cfg[a.modelField] || !cfg[a.keyField]) continue;
+    if (!cfg[a.keyField]) continue;
     const t = await testField(env, a.keyField);
-    if (t.ok && t.models && t.models.length) {
+    // Keep the current model only if this key can really use it (built-in defaults go out of date as providers rename models).
+    if (t.ok && t.models && t.models.length && !t.models.includes(cfg[a.modelField])) {
       await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)").bind(`cfg:${a.modelField}`, a.model && t.models.includes(a.model) ? a.model : preferredModel(a.id, t.models)).run();
       invalidateConfig();
     }
@@ -316,7 +322,7 @@ const TXT = {
     test: "키 확인", save: "저장", clear: "지우기", pause: "잠시 쉬기", resume: "다시 참여", saved: "저장했어요", testing: "확인 중…", ok: "정상", fail: "실패",
     adv: "고급: API 주소 바꾸기", set_page: "설정됨", set_file: "설정됨(설정 파일)", close: "닫기", models_n: "개 모델",
     s3_h: "단톡방에 넣어요", s3_list: "연결된 그룹", s3_none: "아직 없어요. 아래 순서대로 하고 '다시 확인'을 눌러요.", s3_check: "다시 확인",
-    s3_steps: ["@BotFather → /setprivacy → 내 봇 선택 → Disable (이름만 불러도 듣게)", "텔레그램 단톡방에 봇 추가(이미 있었다면 빼고 다시 추가)", "단톡방에 /bind 보내기", "\"클로드 안녕\" 또는 \"다들 자기소개 해 줘\"로 확인"],
+    s3_steps: ["아래 \"그룹에 봇 넣기\" 버튼 → 그룹 고르기 (주인이 넣으면 자동 연결, /bind 필요 없음)", "봇이 일반 메시지를 못 읽는다고 안내하면: @BotFather → /setprivacy → 내 봇 → Disable → 봇을 뺐다가 다시 넣기", "\"gemini, 안녕\" 또는 \"다들 자기소개 해 줘\"로 확인"],
     s4_h: "AI마다 따로 보이게", s4_p: "AI마다 텔레그램 봇을 하나씩 더 만들면, 단톡방에서 각자 다른 멤버로 보여요. 봇 이름과 사진은 직접 정해요.",
     s4_steps: ["@BotFather → /newbot → 원하는 이름(예: Claude)", "받은 토큰을 아래에 넣고 저장", "그 봇도 단톡방에 추가", "사진을 바꾸려면 @BotFather → /setuserpic → 직접 고른 이미지"],
     s4_none: "먼저 2단계에서 AI를 골라 주세요.", png: "사진 받기", bot_token: "이 AI의 봇 토큰",
@@ -327,7 +333,8 @@ const TXT = {
     expired: "링크가 만료됐거나 이미 사용됐어요. 텔레그램에서 /settings 를 다시 보내 주세요.",
     apps_h: "채팅 앱 연결", apps_p: "하나 이상 쓰면 돼요. 앱마다 1회용 코드로 주인을 연결해서 나만 관리할 수 있어요.",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
-    activate: "활성화", connected: "연결됨", not_linked: "설정됨, 주인 연결 전", not_set: "설정 안 됨", open: "열기",
+    f_tgtok: "봇 토큰 (@BotFather 가 준 것)", tg_ok: "텔레그램 연결됨:", tg_claim: "텔레그램 열기 → 시작(Start) 누르기", tg_claim_p: "1) 이 버튼을 누르고 텔레그램에서 시작(Start)을 누르면 주인으로 등록돼요:", tg_group: "그룹에 봇 넣기", tg_group_p: "2) 이 버튼으로 AI를 쓸 그룹을 고르면 그룹이 바로 연결돼요(/bind 필요 없음):", tg_privacy: "⚠️ 봇이 그룹의 일반 메시지를 못 읽는 설정이에요. @BotFather → /setprivacy → 내 봇 → Disable 을 누른 뒤 그룹에 봇을 넣으세요(이미 넣었다면 내보냈다 다시 넣기).",
+    activate: "연결하기", connected: "연결됨", not_linked: "설정됨, 주인 연결 전", not_set: "설정 안 됨", open: "열기",
     dc_paste: "이 주소를 Developer Portal → General Information → Interactions Endpoint URL에 붙이고 Save Changes:", dc_invite: "그다음 봇을 서버에 추가:",
     ln_done: "웹훅을 설정했어요:", claim_then: "이걸 보내서 주인으로 연결하세요(디스코드: 아무 채널, 라인: 봇과 1:1 대화):", owner_ok: "주인이 이미 연결돼 있어요. ✓",
     s3_dc: "채널에서 /hanbang action:bind → /ask text:안녕 to:Everyone", s3_ln: "봇을 그룹에 초대 → /bind → \"클로드, 안녕\" 또는 \"다들 …\"",
@@ -355,7 +362,7 @@ const TXT = {
     test: "Check key", save: "Save", clear: "Clear", pause: "Pause", resume: "Resume", saved: "Saved", testing: "Checking…", ok: "OK", fail: "Failed",
     adv: "Advanced: API address", set_page: "set", set_file: "set (settings file)", close: "Close", models_n: " models",
     s3_h: "Add it to your group", s3_list: "Connected groups", s3_none: "None yet. Follow the steps below, then tap 'Check again'.", s3_check: "Check again",
-    s3_steps: ["@BotFather → /setprivacy → your bot → Disable (so it hears names)", "Add the bot to your Telegram group (remove and re-add if it was there)", "Send /bind in the group", "Try \"claude, hi\" or \"everyone, introduce yourselves\""],
+    s3_steps: ["Press \"Add the bot to a group\" below and pick a group (when the owner adds it, it connects by itself; no /bind needed)", "If the bot says it cannot read normal messages: @BotFather → /setprivacy → your bot → Disable → remove and re-add the bot", "Try \"gemini, hi\" or \"everyone, introduce yourselves\""],
     s4_h: "Each AI as its own member", s4_p: "Make one more Telegram bot per AI and each shows up as its own member. You choose the bot's name and picture.",
     s4_steps: ["@BotFather → /newbot → any name (e.g. Claude)", "Paste the token below and save", "Add that bot to the group too", "To set a picture: @BotFather → /setuserpic → an image you choose"],
     s4_none: "Pick an AI in step 2 first.", png: "Download picture", bot_token: "This AI's bot token",
@@ -366,7 +373,8 @@ const TXT = {
     expired: "This link expired or was already used. Send /settings to the bot again.",
     apps_h: "Connect your chat app", apps_p: "Use one or more. Each needs its own owner link (a one-time code) so only you control it.",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
-    activate: "Activate", connected: "connected", not_linked: "set up, owner not linked yet", not_set: "not set up", open: "open",
+    f_tgtok: "Bot token (from @BotFather)", tg_ok: "Telegram connected:", tg_claim: "Open Telegram → press Start", tg_claim_p: "1) Tap this and press Start in Telegram to become the owner:", tg_group: "Add the bot to a group", tg_group_p: "2) Pick the group for your AIs with this button; it connects by itself (no /bind needed):", tg_privacy: "⚠️ The bot cannot read normal group messages yet. In @BotFather: /setprivacy → your bot → Disable, then add the bot to the group (remove and re-add it if it is already there).",
+    activate: "Connect", connected: "connected", not_linked: "set up, owner not linked yet", not_set: "not set up", open: "open",
     dc_paste: "Paste this into Developer Portal → General Information → Interactions Endpoint URL → Save Changes:", dc_invite: "Then add the bot to your server:",
     ln_done: "Webhook set for", claim_then: "Link yourself as owner by sending this (Discord: in any channel; LINE: in a 1:1 chat with the bot):", owner_ok: "Owner already linked. ✓",
     s3_dc: "in the channel: /hanbang action:bind, then /ask text:hello to:Everyone", s3_ln: "invite the bot to the group, send /bind, then \"claude, hello\" or \"everyone, …\"",
@@ -394,7 +402,7 @@ const TXT = {
     test: "キーを確認", save: "保存", clear: "消去", pause: "一時休止", resume: "再開", saved: "保存しました", testing: "確認中…", ok: "OK", fail: "失敗",
     adv: "詳細: APIアドレスを変更", set_page: "設定済み", set_file: "設定済み(設定ファイル)", close: "閉じる", models_n: "個のモデル",
     s3_h: "グループに追加する", s3_list: "接続中のグループ", s3_none: "まだありません。下の手順のあと「再確認」を押してください。", s3_check: "再確認",
-    s3_steps: ["@BotFather → /setprivacy → 自分のボット → Disable(名前だけで反応するように)", "Telegram のグループにボットを追加(すでにいれば一度外して再追加)", "グループで /bind を送る", "「claude、こんにちは」や「みんな、自己紹介して」で確認"],
+    s3_steps: ["下の「ボットをグループに追加」→ グループを選ぶ(オーナーが追加すると自動で接続、/bind 不要)", "ボットが普通のメッセージを読めないと案内したら: @BotFather → /setprivacy → 自分のボット → Disable → ボットを外して追加し直す", "「gemini、こんにちは」や「みんな、自己紹介して」で確認"],
     s4_h: "AIごとに別メンバーとして", s4_p: "AIごとにTelegramボットをもう1つ作ると、グループで別々のメンバーとして表示されます。名前と写真は自分で決めます。",
     s4_steps: ["@BotFather → /newbot → 好きな名前(例: Claude)", "もらったトークンを下に入れて保存", "そのボットもグループに追加", "写真は @BotFather → /setuserpic で自分で選んだ画像を"],
     s4_none: "先にステップ2でAIを選んでください。", png: "画像を保存", bot_token: "このAIのボットトークン",
@@ -405,7 +413,8 @@ const TXT = {
     expired: "リンクの期限が切れたか、すでに使われています。/settings をもう一度送ってください。",
     apps_h: "チャットアプリをつなぐ", apps_p: "1つ以上使えます。アプリごとに1回限りのコードでオーナーをつなぐので、管理できるのはあなただけです。",
     f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "チャネルシークレット", f_ltok: "チャネルアクセストークン(長期)",
-    activate: "有効にする", connected: "接続済み", not_linked: "設定済み・オーナー未接続", not_set: "未設定", open: "開く",
+    f_tgtok: "ボットトークン(@BotFather から)", tg_ok: "Telegram 接続済み:", tg_claim: "Telegram を開く → 開始(Start)を押す", tg_claim_p: "1) これを押して Telegram で開始(Start)を押すとオーナーになります:", tg_group: "ボットをグループに追加", tg_group_p: "2) このボタンでAIを使うグループを選ぶと自動で接続されます(/bind 不要):", tg_privacy: "⚠️ ボットがグループの普通のメッセージをまだ読めません。@BotFather → /setprivacy → 自分のボット → Disable を押してからグループに追加してください(追加済みなら一度外して追加し直す)。",
+    activate: "接続する", connected: "接続済み", not_linked: "設定済み・オーナー未接続", not_set: "未設定", open: "開く",
     dc_paste: "これを Developer Portal → General Information → Interactions Endpoint URL に貼って Save Changes:", dc_invite: "次にボットをサーバーに追加:",
     ln_done: "Webhook を設定しました:", claim_then: "これを送ってオーナーとして接続してください(Discord: どのチャンネルでも、LINE: ボットとの1対1トーク):", owner_ok: "オーナーは接続済みです。✓",
     s3_dc: "チャンネルで /hanbang action:bind → /ask text:こんにちは to:Everyone", s3_ln: "ボットをグループに招待 → /bind → 「claude、こんにちは」や「みんな、…」",
@@ -418,9 +427,9 @@ const TXT = {
 };
 
 const APP_CARDS = {
-  tg: { en: ["Set up during install (TG_TOKEN in .ai-room.env).", "Owner link: /claim <code> in a 1:1 chat with the bot (the installer printed the code)."],
-        ko: ["설치할 때 설정돼요(.ai-room.env 의 TG_TOKEN).", "주인 연결: 봇과 1:1 대화에서 /claim <코드> (설치 화면에 나온 코드)."],
-        ja: ["インストール時に設定されます(.ai-room.env の TG_TOKEN)。", "オーナー接続: ボットとの1対1トークで /claim <コード>(インストール時に表示)。"] },
+  tg: { en: ["In Telegram, open @BotFather → /newbot → type a name, then a username ending in \"bot\" → copy the token it sends", "Paste the token below → Connect", "Press \"Open Telegram → press Start\": you become the owner", "Press \"Add the bot to a group\" and pick a group: it connects by itself"],
+        ko: ["텔레그램에서 @BotFather → /newbot → 이름 입력 → 끝이 bot 인 아이디 입력 → 받은 토큰 복사", "아래에 토큰 붙여 넣기 → 연결하기", "\"텔레그램 열기 → 시작\" 버튼을 누르면 주인으로 등록돼요", "\"그룹에 봇 넣기\" 버튼으로 그룹을 고르면 자동으로 연결돼요"],
+        ja: ["Telegram で @BotFather → /newbot → 名前を入力 → 末尾が bot のユーザー名を入力 → 届いたトークンをコピー", "下にトークンを貼る → 接続する", "「Telegram を開く → 開始」を押すとオーナーになります", "「ボットをグループに追加」でグループを選ぶと自動で接続されます"] },
   dc: { en: ["discord.com/developers/applications → New Application (name it e.g. Hanbang)", "General Information: copy Application ID and Public Key below", "Bot → Reset Token → copy the Bot Token below (no privileged intents needed)", "Save, then Activate: paste the Interactions Endpoint URL it shows into General Information → Save Changes", "Invite the bot with the link, run the claim command, then /hanbang action:bind in your channel"],
         ko: ["discord.com/developers/applications → New Application (이름 예: Hanbang)", "General Information 에서 Application ID와 Public Key를 아래에 복사", "Bot → Reset Token → Bot Token을 아래에 복사(특별 권한 필요 없음)", "저장 → 활성화: 나온 Interactions Endpoint URL을 General Information에 붙이고 Save Changes", "링크로 봇 초대 → 주인 연결 명령 → 채널에서 /hanbang action:bind"],
         ja: ["discord.com/developers/applications → New Application(名前は例えば Hanbang)", "General Information の Application ID と Public Key を下にコピー", "Bot → Reset Token → Bot Token を下にコピー(特別なインテントは不要)", "保存 → 有効にする: 表示された Interactions Endpoint URL を General Information に貼って Save Changes", "リンクでボットを招待 → オーナー接続コマンド → チャンネルで /hanbang action:bind"] },
@@ -495,7 +504,7 @@ details.cost summary{cursor:pointer;color:var(--fg);list-style-position:inside}d
 label{display:block;font-size:13px;color:var(--mut);margin-top:10px}input,textarea{width:100%;margin-top:4px;font:14px ui-monospace,SFMono-Regular,monospace;padding:10px 11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
 button{font:inherit;font-size:14px;padding:8px 15px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}button.ghost{background:transparent}.r{font-size:13px}.r.ok{color:var(--ok)}.r.bad{color:var(--bad)}
-a{color:var(--acc)}.check{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.check:last-child{border:0}.dot{width:22px;height:22px;border-radius:50%;background:var(--okb);color:var(--ok);display:grid;place-items:center;font-size:13px;flex:none}
+a{color:var(--acc)}a.btn{display:inline-block;text-decoration:none;font-size:15px;padding:11px 18px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg)}a.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}.check{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.check:last-child{border:0}.dot{width:22px;height:22px;border-radius:50%;background:var(--okb);color:var(--ok);display:grid;place-items:center;font-size:13px;flex:none}
 .nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-between;gap:10px;padding:12px 16px;background:linear-gradient(transparent,var(--bg) 30%);max-width:760px;margin:0 auto}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:flex-end;justify-content:center;z-index:9}.sheet[hidden]{display:none}
 .sheet-in{background:var(--card);width:100%;max-width:620px;max-height:90vh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 18px 26px}
@@ -527,15 +536,16 @@ const badge=a=>a.kind==="app"?'<span class="tag">'+esc(a.steps[a.steps.length-1]
 function card(a){return '<button class="ai'+(on(a)?" sel":"")+'" data-id="'+a.id+'">'+a.svg+"<div><b>"+esc(a.label)+'</b><span class="nick">'+esc(a.maker)+'</span><div class="role">'+esc(a.role)+"</div>"+badge(a)+(a.ex?'<span class="tag ex">▶ '+T.ex_btn+"</span>":"")+"</div></button>"}
 function render(){const P=$("#panel");
 if(step===0){const PFS=S.platforms;P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.apps_h+'</h2><p class="mut">'+T.apps_p+"</p>"+
-pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[])+
+pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[["TG_TOKEN",T.f_tgtok,"secret"]])+
 pfCard("dc","Discord",PFS.dc,"",[["DISCORD_APP_ID",T.f_app,"plain"],["DISCORD_PUBLIC_KEY",T.f_pub,"plain"],["DISCORD_BOT_TOKEN",T.f_bot,"secret"]])+
 pfCard("ln","LINE",PFS.ln,"",[["LINE_CHANNEL_SECRET",T.f_lsec,"secret"],["LINE_CHANNEL_TOKEN",T.f_ltok,"secret"]])+
 '<div class="row" style="margin-top:14px"><button class="pri" id="g2">'+T.s1_go+"</button></div>";$("#g2").onclick=()=>go(1);wire(P);
-for(const b of P.querySelectorAll("[data-act]"))b.onclick=async()=>{const pf=b.dataset.act,o=$("#act-"+pf);o.innerHTML=T.testing;const r=await api("/admin/platform",{pf});if(!r.ok){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
+for(const b of P.querySelectorAll("[data-act]"))b.onclick=async()=>{const pf=b.dataset.act,o=$("#act-"+pf);o.innerHTML=T.testing;const body={};for(const i of b.closest(".pf").querySelectorAll("input[id^=v-]"))if(i.value.trim())body[i.id.slice(2)]=i.value.trim();if(Object.keys(body).length){const sv=await api("/admin/save",body);if(sv.error){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+sv.error)+"</span>";return}S=sv.state}const r=await api("/admin/platform",{pf});if(!r.ok){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
+if(pf==="tg"){o.innerHTML="<p>"+T.tg_ok+" <b>"+esc(r.bot)+"</b></p>"+(r.claim_url?"<p>"+T.tg_claim_p+'</p><p><a class="btn pri" target="_blank" rel="noopener" href="'+esc(r.claim_url)+'">'+T.tg_claim+"</a></p>":"<p>"+T.owner_ok+"</p>")+"<p>"+T.tg_group_p+'</p><p><a class="btn" target="_blank" rel="noopener" href="'+esc(r.group_url)+'">'+T.tg_group+"</a></p>"+(r.privacy_ok?"":'<p class="r bad">'+esc(T.tg_privacy)+"</p>");$("#v-TG_TOKEN").value="";return}
 o.innerHTML=(r.interactions_url?"<p>"+T.dc_paste+'</p><div class="once">'+esc(r.interactions_url)+"</div><p style=margin-top:8px>"+T.dc_invite+' <a target="_blank" rel="noopener" href="'+esc(r.invite_url)+'">'+T.open+" ↗</a></p>":"")+(r.webhook_url?"<p>"+T.ln_done+(r.bot?" <b>"+esc(r.bot)+"</b>":"")+"</p>":"")+(r.claim?"<p>"+T.claim_then+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")}}
 if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details><div class="grid">'+D.ais.filter(a=>a.kind!=="app").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>"+guardBox();
 for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom);wire(P)}
-if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><p><b>Telegram</b></p><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+'</ol><p><b>Discord</b> · '+esc(T.s3_dc)+'</p><p><b>LINE</b> · '+esc(T.s3_ln)+"</p><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+' <span class="tag">'+esc(g.pf)+"</span>"+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
+if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><p><b>Telegram</b></p><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+'</ol>'+(S.platforms.tg.bot?'<p><a class="btn pri" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(S.platforms.tg.bot)+'?startgroup=hanbang">'+T.tg_group+"</a></p>":"")+'<p><b>Discord</b> · '+esc(T.s3_dc)+'</p><p><b>LINE</b> · '+esc(T.s3_ln)+"</p><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+' <span class="tag">'+esc(g.pf)+"</span>"+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
 if(step===3){const act=D.ais.filter(on);P.innerHTML="<h2>"+T.s4_h+'</h2><p class="mut">'+T.s4_p+'</p><ol class="steps">'+T.s4_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(act.length?act.map(a=>{const k="TG_TOKEN_"+a.id.toUpperCase(),f=F(k);return '<div class="box"><div class="hero">'+a.svg+"<div><b>"+esc(a.label)+"</b> · "+esc(a.maker)+"<br>"+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'</div></div><label>'+T.bot_token+'<input type="password" id="v-'+k+'" placeholder="123456:AA…" autocomplete="off"></label><div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+'</button><span class="r" id="r-'+k+'"></span></div></div>'}).join(""):'<p class="mut">'+T.s4_none+"</p>");wire(P)}
 if(step===4){P.innerHTML="<h2>"+T.s5_h+'</h2><p class="mut">'+T.s5_p+"</p>"+Object.entries(D.dataCards).map(([k,c])=>{const f=F(k);return '<div class="box"><b>'+esc(c.label)+"</b> "+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'<br><a href="'+c.url+'" target="_blank" rel="noopener">'+T.where+' ↗</a><ol class="steps">'+c.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(k==="GDRIVE_SA_JSON"?'<textarea id="v-'+k+'" rows="4" placeholder="{ &quot;type&quot;: &quot;service_account&quot;, … }"></textarea>':'<input type="password" id="v-'+k+'" placeholder="ntn_…" autocomplete="off">')+'<div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+"</button>"+(f.from==="page"?'<button data-c="'+k+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+k+'"></span></div></div>'}).join("");wire(P)}
 if(step===5){P.innerHTML="<h2>"+T.s6_h+'</h2><p class="mut">'+T.s6_p+"</p>"+
@@ -591,6 +601,43 @@ const SEC = {
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
 };
 function html(body, status = 200) { return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC } }); }
+const SIGNIN_TXT = {
+  en: { h: "Sign in to Hanbang", p: "Type the setup password you chose when you deployed Hanbang.", pw: "Setup password", go: "Sign in", alt: "Or send /settings to your bot in a 1:1 chat and open the link it sends.", bad: "Wrong password.", weak: "Your setup password is shorter than 12 characters, so password sign-in is off.", many: "Too many tries. Wait an hour, or use /settings in Telegram.", none: "No setup password is set yet. In the Cloudflare dashboard: Workers & Pages → your Hanbang worker → Settings → Variables and Secrets → Add → type Secret, name ADMIN_KEY, value = a password of 12+ characters → Deploy. Then reload this page. Do not change it later: saved keys are locked with it." },
+  ko: { h: "한방 로그인", p: "한방을 설치할 때 정한 설정 비밀번호를 입력하세요.", pw: "설정 비밀번호", go: "로그인", alt: "또는 텔레그램에서 봇에게 1:1로 /settings 를 보내 받은 링크를 여세요.", bad: "비밀번호가 틀렸어요.", weak: "설정 비밀번호가 12자보다 짧아서 비밀번호 로그인을 꺼 두었어요.", many: "시도가 너무 많아요. 1시간 뒤에 다시 하거나 텔레그램 /settings 를 쓰세요.", none: "아직 설정 비밀번호가 없어요. Cloudflare 대시보드 → Workers & Pages → 한방 워커 → Settings → Variables and Secrets → Add → 종류 Secret, 이름 ADMIN_KEY, 값은 12자 이상 비밀번호 → Deploy. 그다음 이 페이지를 새로 고치세요. 나중에 바꾸지 마세요(저장한 키가 이 비밀번호로 잠겨요)." },
+  ja: { h: "Hanbang にログイン", p: "Hanbang をデプロイしたときに決めた設定パスワードを入力してください。", pw: "設定パスワード", go: "ログイン", alt: "または Telegram でボットに1対1で /settings を送り、届いたリンクを開いてください。", bad: "パスワードが違います。", weak: "設定パスワードが12文字より短いので、パスワードでのログインはオフにしています。", many: "試行回数が多すぎます。1時間後に再度試すか、Telegram の /settings を使ってください。", none: "設定パスワードがまだありません。Cloudflare ダッシュボード → Workers & Pages → Hanbang のワーカー → Settings → Variables and Secrets → Add → 種類 Secret、名前 ADMIN_KEY、値は12文字以上のパスワード → Deploy。その後このページを再読み込みしてください。後で変えないでください(保存したキーはこのパスワードで保護されます)。" },
+};
+function pickLang(req) { const a = (req.headers.get("accept-language") || "").toLowerCase(); return a.startsWith("ko") ? "ko" : a.startsWith("ja") ? "ja" : "en"; }
+function signInPage(req, env, errKey, status, lang) {
+  const l = SIGNIN_TXT[lang] ? lang : pickLang(req), t = SIGNIN_TXT[l];
+  const pwOk = String(env.ADMIN_KEY || "").length >= 12;
+  const form = pwOk
+    ? `<form method="post" action="/admin/password"><label>${t.pw}<br><input name="pw" type="password" autocomplete="current-password" required autofocus style="width:100%;font:16px system-ui;padding:11px;border:1px solid #ccc;border-radius:10px;margin:6px 0 12px"></label><input type="hidden" name="lang" value="${l}"><button style="font:16px system-ui;padding:11px 20px;border:0;border-radius:10px;background:#5b3fd6;color:#fff">${t.go}</button></form>${errKey ? `<p style="color:#c0392b">${t[errKey]}</p>` : ""}<p style="color:#888;font-size:14px">${t.alt}</p>`
+    : `<p style="background:#fff4e5;padding:12px;border-radius:10px">${env.ADMIN_KEY ? t.weak + " " : ""}${t.none}</p>`;
+  return new Response(`<!doctype html><html lang="${l}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t.h}</title><body style="font:16px/1.6 system-ui;max-width:460px;margin:48px auto;padding:0 18px">${avatarSvg("app", 64)}<h1 style="font-size:24px">${t.h}</h1><p>${t.p}</p>${form}</body></html>`,
+    { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC, "content-security-policy": SEC["content-security-policy"].replace("form-action 'none'", "form-action 'self'") } });
+}
+async function passwordLogin(req, env, url) {
+  if (req.headers.get("origin") !== url.origin) return json({ error: "forbidden" }, 403);
+  if (String(env.ADMIN_KEY || "").length < 12) return signInPage(req, env, "", 401);
+  const fails = await env.DB.prepare("SELECT COUNT(*) n FROM audit WHERE action = 'login_fail' AND ts > ?").bind(now() - 3600).first();
+  const f = await req.formData().catch(() => null);
+  const fl = f ? String(f.get("lang") || "") : "";
+  if (fails && fails.n >= 10) return signInPage(req, env, "many", 429, fl);
+  const pw = f ? String(f.get("pw") || "") : "";
+  if (!pw || !(await safeEqHash(pw, env.ADMIN_KEY))) {
+    await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'login_fail', '', ?)").bind(now()).run();
+    return signInPage(req, env, "bad", 401, fl);
+  }
+  const lang = ["en", "ja", "ko"].includes(f.get("lang")) ? f.get("lang") : "en";
+  const s = rand(24);
+  await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)").bind(await sha256(s), lang, now() + SESSION_TTL).run();
+  await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'login_ok', '', ?)").bind(now()).run();
+  return new Response(null, { status: 303, headers: { location: "/admin", "cache-control": "no-store",
+    "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}` } });
+}
+// Compare hashes so the time taken does not depend on how much of the password was right.
+async function safeEqHash(a, b) { const x = await sha256(a), y = await sha256(b); let d = 0; for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i); return d === 0; }
+
 function notice(key, status) {
   return html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>한방 Hanbang</title><body style="font:16px/1.6 system-ui;max-width:560px;margin:48px auto;padding:0 18px">${avatarSvg("app", 72)}<p>${TXT.en[key]}</p><p style="color:#888">${TXT.ja[key]}</p><p style="color:#888">${TXT.ko[key]}</p></body>`, status);
 }

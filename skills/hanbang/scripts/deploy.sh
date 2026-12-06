@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# ai-room installer / updater for Cloudflare Workers + D1. (v0.6)
+# Hanbang installer / updater for Cloudflare Workers + D1. (v0.7)
 #
-#   deploy.sh init   <dir>   copy the app into <dir> and create <dir>/.ai-room.env to fill in
+#   deploy.sh install <dir>  init (if needed) + deploy, then open the setup page in the browser  ← the easy path
+#   deploy.sh init   <dir>   copy the app into <dir> and create <dir>/.ai-room.env (optional to edit)
 #   deploy.sh deploy <dir>   create/reuse the D1 database, set secrets, deploy, register the Telegram webhook
 #   deploy.sh update <dir>   copy the latest app code from this skill into <dir>, then deploy
+#   deploy.sh link   <dir>   open a fresh setup-page link (no Telegram needed)
 #   deploy.sh status <dir>   show /health of the deployed worker
 #
 # Needs: Node.js 18+ (npx), curl, a Cloudflare account (free plan is enough).
@@ -18,7 +20,7 @@ DIR="${2:-}"
 die() { echo "❌ $*" >&2; exit 1; }
 info() { echo "▶ $*"; }
 
-[ -n "$CMD" ] && [ -n "$DIR" ] || die "usage: deploy.sh init|deploy|update|status <dir>"
+[ -n "$CMD" ] && [ -n "$DIR" ] || die "usage: deploy.sh install|init|deploy|update|link|status <dir>"
 command -v node >/dev/null || die "Node.js 18+ is required: https://nodejs.org"
 command -v curl >/dev/null || die "curl is required"
 node -e 'process.exit(parseInt(process.versions.node)>=18?0:1)' || die "Node.js 18+ is required (now $(node -v))"
@@ -36,6 +38,15 @@ setv() { node -e '
   let lines=fs.existsSync(f)?fs.readFileSync(f,"utf8").split(/\r?\n/):[];let done=false;
   lines=lines.map(l=>{const m=l.match(/^\s*([A-Z0-9_]+)\s*=/);if(m&&m[1]===k){done=true;return k+"="+v;}return l;});
   if(!done)lines.push(k+"="+v);fs.writeFileSync(f,lines.join("\n"));' "$ENVF" "$1" "$2"; }
+# Open a link in the user's browser (Windows Git Bash / WSL, macOS, Linux). Set HANBANG_NO_OPEN=1 to skip.
+open_url() {
+  [ -n "${HANBANG_NO_OPEN:-}" ] && return 1
+  if command -v powershell.exe >/dev/null 2>&1; then powershell.exe -NoProfile -Command "Start-Process '$1'" >/dev/null 2>&1 && return 0; fi
+  if command -v cmd.exe >/dev/null 2>&1; then cmd.exe /c start "" "$1" >/dev/null 2>&1 && return 0; fi
+  if [ "$(uname 2>/dev/null)" = "Darwin" ] && command -v open >/dev/null 2>&1; then open "$1" && return 0; fi
+  if command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 && return 0; fi
+  return 1
+}
 rand() { node -e 'process.stdout.write(require("crypto").randomBytes(+process.argv[1]).toString("base64url"))' "$1"; }
 
 copy_app() {
@@ -47,6 +58,11 @@ copy_app() {
 }
 
 case "$CMD" in
+install)
+  if [ ! -f "$ENVF" ]; then "$0" init "$DIR"; fi
+  exec "$0" deploy "$DIR"
+  ;;
+
 init)
   [ -f "$ENVF" ] && die "$ENVF already exists. Use: deploy.sh deploy $DIR"
   copy_app
@@ -90,7 +106,7 @@ DB_ID=
 WORKER_URL=
 EOF
   chmod 600 "$ENVF" 2>/dev/null || true
-  info "Created $DIR. Next: open $ENVF, fill in TG_TOKEN and at least one AI key, then run: deploy.sh deploy $DIR"
+  info "Created $DIR. Nothing to fill in: Telegram, Discord, LINE and AI keys are added on the setup page after deploy. Next: deploy.sh deploy $DIR"
   ;;
 
 update)
@@ -197,21 +213,27 @@ deploy)
   done
   echo "$RES" | grep -q '"webhook_ok":true' || { echo "$RES"; die "Webhook setup failed. Run deploy again in a minute."; }
 
+  LINK="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).settings_link||"")}catch{}' "$RES")"
+  OPENED=""
+  [ -n "$LINK" ] && open_url "$LINK" && OPENED=1
   node -e '
-    const r=JSON.parse(process.argv[1]);
-    console.log("\n✅ Deployed: "+process.argv[2]+"  (v"+r.version+")");
-    console.log("\n👉 Open your setup page now (link works once, for 15 minutes):\n   "+r.settings_link);
-    console.log("   There: connect Telegram/Discord/LINE, pick AIs, paste API keys, set spending limits.");
-    if(r.telegram==="off"){ process.exit(0); }
-    console.log("\nTelegram bot: @"+r.bot_username+"   AIs on: "+(r.ais.join(", ")||"none (add them on the setup page)"));
-    console.log("\nNext steps in Telegram:");
-    let n=1;
-    if(r.claim_command) console.log(`  ${n++}. Open a 1:1 chat with @${r.bot_username} and send:  ${r.claim_command}`);
-    console.log(`  ${n++}. In @BotFather: /setprivacy → choose @${r.bot_username} → Disable  (so the bot sees "클로드" without a slash)`);
-    console.log(`  ${n++}. Add @${r.bot_username} to your group (remove and re-add it if it was already there), then send /bind in the group`);
-    console.log(`  ${n++}. Later, /settings in the 1:1 chat gives you a new setup page link`);
-    console.log(`  ${n++}. Say "클로드 안녕" or "다들 자기소개 해 줘" in the group`);
-  ' "$RES" "$URL"
+    const [res,url,opened]=process.argv.slice(1); const r=JSON.parse(res);
+    console.log("\n✅ Deployed: "+url+"  (v"+r.version+")");
+    if(opened) console.log("\n👉 Your setup page just opened in the browser. Everything else happens there.");
+    else console.log("\n👉 Open your setup page now (works once, for 15 minutes; copy the whole line):\n\n"+r.settings_link+"\n");
+    console.log("   On the page: connect Telegram (paste the @BotFather token → Connect → Open Telegram → Start),");
+    console.log("   pick 1-2 AIs and paste their keys, then press \"Add the bot to a group\". No /bind needed.");
+    console.log("   Lost the page? Send /settings to your bot in a 1:1 chat, or run: deploy.sh link "+process.argv[4]);
+    if(r.telegram!=="off" && r.claim_url) console.log("\nTelegram owner (one tap): "+r.claim_url);
+  ' "$RES" "$URL" "$OPENED" "$DIR"
+  ;;
+
+link)
+  URL="$(getv WORKER_URL)"; [ -n "$URL" ] || die "Not deployed yet"
+  RES="$(curl -s -H "x-admin-key: $(getv ADMIN_KEY)" "$URL/setup" || true)"
+  LINK="$(node -e 'try{process.stdout.write(JSON.parse(process.argv[1]).settings_link||"")}catch{}' "$RES")"
+  [ -n "$LINK" ] || { echo "$RES"; die "Could not get a setup link"; }
+  open_url "$LINK" && info "Setup page opened in your browser." || { echo; echo "$LINK"; echo; info "Open this link (works once, 15 minutes)."; }
   ;;
 
 status)

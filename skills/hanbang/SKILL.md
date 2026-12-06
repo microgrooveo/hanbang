@@ -15,34 +15,42 @@ What the user gets, all on their own Cloudflare account (Workers + D1, free plan
 - External agents (Claude Code, Codex, the user's own bots) join by private link or MCP, with **read or write access**, an **approval button** for risky actions, and an **activity log** (`/log`).
 - Korean and English (`/lang ko|en`; the default follows the owner's Telegram language).
 
-Files: `scripts/deploy.sh` (`init` / `deploy` / `update` / `status`), `template/` (the app), `scripts/mock-test.mjs` (offline tests), `references/troubleshooting.md`, `references/data-sources.md`.
+Files: `scripts/deploy.sh` (`install` / `init` / `deploy` / `update` / `link` / `status`), `template/` (the app), `scripts/mock-test.mjs` (offline tests), `references/troubleshooting.md`, `references/data-sources.md`.
 
 Talk to the user in their language. Keep each step to the one thing they must do next.
 
 ## Before anything: can this environment do it?
 
-Deploying needs a shell **on a machine with normal internet access** (Claude Code, or a terminal on their computer), Node.js 18+ and curl. Check `node -v` and `curl -sI https://api.telegram.org | head -1`. If either fails (for example a cloud chat sandbox that only reaches package registries), stop and say in two lines that this must run in Claude Code or a terminal on their computer. No workarounds. On Windows use Git Bash or WSL.
+Two ways to install. Pick for the user, do not ask:
+
+- **No terminal (best for most people):** the **Deploy to Cloudflare** button in the repository README (`https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang`). The user signs in to Cloudflare, connects GitHub, makes up a setup password (`ADMIN_KEY`, 12+ characters), presses deploy, opens the worker address and signs in. Use this when there is no local shell, or when the user is not technical. Walk them through the README's 5 steps.
+- **Claude Code on their computer:** needs Node.js 18+ and curl on a machine with normal internet access. Check `node -v` and `curl -sI https://api.telegram.org | head -1`. If either fails (for example a cloud sandbox that only reaches package registries), use the button instead. On Windows run from Git Bash or WSL.
 
 ## The setup page (/admin)
 
-Six steps: Start → Pick AIs (catalog cards with key steps, model list from the key, pause, custom AIs) → Add to group (live list of bound groups) → Bot per AI (own bot token per AI) → Your data (Notion, Drive) → Apps (Pickle, Claude Code, Codex, chat apps via `/agent`). Sign-in is a one-time link from `/settings`, then a 2-hour HttpOnly cookie; every POST needs the page's CSRF token and same origin. Keys saved here override the settings file. They are encrypted with a key derived from `ADMIN_KEY`, so never change `ADMIN_KEY` in `.ai-room.env` (saved keys would become unreadable and must be re-entered).
+Six steps: Start → Pick AIs (catalog cards with key steps, model list from the key, pause, custom AIs) → Add to group (live list of bound groups) → Bot per AI (own bot token per AI) → Your data (Notion, Drive) → Apps (Pickle, Claude Code, Codex, chat apps via `/agent`). Sign-in: the setup password (`ADMIN_KEY`) on `/admin`, or a one-time link from `/settings` or `deploy.sh link`; then a 2-hour HttpOnly cookie; every POST needs the page's CSRF token and same origin. Keys saved here override the settings file. They are encrypted with a key derived from `ADMIN_KEY`, so never change `ADMIN_KEY` in `.ai-room.env` (saved keys would become unreadable and must be re-entered).
 
 ## Hard rules
 
-- **Never ask the user to paste a bot token, API key or service-account key into the chat.** They type keys into `<dir>/.ai-room.env` themselves. If they paste one anyway, tell them to rotate it after setup.
+- **Never ask the user to paste a bot token, API key or service-account key into the chat.** They paste them on the setup page (it opens in their browser). If they paste one in the chat anyway, tell them to rotate it after setup.
+- **Never ask the user to copy a long link out of the terminal.** `deploy.sh` opens the setup page in their browser; if it could not, run `deploy.sh link <dir>` again.
 - Never print or `cat` `.ai-room.env` or a key file. Read only non-secret values (`WORKER_NAME`, `WORKER_URL`, model names).
 - Do not edit `template/` for an install. Settings go through `.ai-room.env` and a re-run of `deploy`. Feature changes go in the user's copy (`<dir>/src/worker.js`); run `node --no-warnings <skill>/scripts/mock-test.mjs` against the skill copy before and say that `update` overwrites local edits.
 - Agent links from `/agent` are passwords. Never post one in the group.
 - Do not download, draw, upload or bundle official logos, mascots or brand artwork of AI companies or apps (OpenAI, Anthropic, Google, Pickle…), even if asked: it would make the product look endorsed. The user picks names and pictures for their own bots in @BotFather.
 
-## Install
+## Install (Claude Code)
 
-1. **Folder**: default `~/hanbang`. Run `bash <skill>/scripts/deploy.sh init ~/hanbang`.
-2. **Main bot** (user): Telegram → @BotFather → `/newbot` → copy the token.
-3. **Bot token** (user): open `~/hanbang/.ai-room.env` and fill `TG_TOKEN`. AI keys are easier on the setup page after deploy, so leave them empty unless the user prefers the file.
-4. **Deploy**: `bash <skill>/scripts/deploy.sh deploy ~/hanbang`. First run opens a browser for Cloudflare login. The script creates the database, stores keys as Cloudflare secrets, deploys, registers the webhook and prints next steps with a `/claim` code.
-5. **In Telegram** (user), as printed: 1:1 chat with the bot → `/claim …` (makes them owner) → @BotFather `/setprivacy` → Disable → add the bot to the group (re-add if it was in) → `/bind` in the group → in the 1:1 chat `/settings` → open the link (15 minutes, single use) and follow the wizard: pick AIs, paste keys (each card links to the provider's key page), Check key, Save (applies within 30 seconds) → test "클로드 안녕" and "다들 자기소개 해 줘".
-6. `deploy.sh status ~/hanbang` should show `ok: true`, the version, AIs and data sources.
+1. `bash <skill>/scripts/deploy.sh install ~/hanbang`. Nothing to fill in first. The first run opens a browser for Cloudflare login: tell the user to press **Allow**. The script creates the database, deploys, and **opens the setup page in the browser**.
+2. On the setup page the user does the rest; tell them only the next click:
+   - Telegram: @BotFather `/newbot` → copy the token → paste on the page → **Connect** → **Open Telegram → Start** (they become the owner).
+   - Pick 1–2 AIs → paste keys (each card links to the provider's key page) → Save. Hanbang checks which models the key can use and picks one.
+   - **Add the bot to a group** → pick a group. Adding it as the owner connects the group; no `/bind`. If the bot says it cannot read normal messages: @BotFather `/setprivacy` → Disable → remove and re-add the bot.
+   - Test with "gemini, hi" and "everyone, introduce yourselves".
+3. If the browser did not open or the link expired: `deploy.sh link ~/hanbang` (opens a fresh link), or `/settings` to the bot in a 1:1 chat.
+4. `deploy.sh status ~/hanbang` should show `ok: true` and the version.
+
+`.ai-room.env` is optional: it holds the worker name, model IDs and the generated `ADMIN_KEY` (never change it). Keys can also go there for scripted installs.
 
 ## Optional: each AI as its own member
 

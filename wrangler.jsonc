@@ -1,0 +1,19 @@
+// Hanbang: one-click install with the "Deploy to Cloudflare" button (README).
+// The database is created automatically (no ID needed); tables are created on first visit.
+{
+  "name": "hanbang",
+  "main": "skills/hanbang/template/src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "d1_databases": [{ "binding": "DB", "database_name": "hanbang-db" }],
+  "vars": {
+    "CLAUDE_MODEL": "claude-sonnet-5-5",
+    "GEMINI_MODEL": "gemini-3.5-flash",
+    "OPENAI_MODEL": "gpt-6-luna",
+    "CONTEXT_N": "30",
+    "MAX_AI_REPLIES_PER_HOUR": "60",
+    "KEEP_DAYS": "30",
+    "FEEDBACK_URL": "https://github.com/microgrooveo/hanbang/issues/new"
+  },
+  "triggers": { "crons": ["17 3 * * *"] }
+}
