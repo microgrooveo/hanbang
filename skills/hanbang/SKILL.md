@@ -62,7 +62,7 @@ Owner in the group: `/agent 이름` (read + write) or `/agent 이름 read` (read
 
 - Any AI that can open URLs: give it the link; `GET` returns a guide.
 - AI apps that can only open links, not send POST requests (Pickle, the ChatGPT or Gemini app): the same guide gives them `…/msgs?since=0&fmt=text` to read and `…/send?text=…&fmt=text` to write. Re-opening the same send link within 10 minutes does not post twice. This is how the real Pickle joins: make `/agent 피클`, paste the link into the Pickle app. Such apps answer only when they check, often every few minutes.
-- Claude Code via MCP: `claude mcp add --transport http ai-room https://<worker>/mcp --header "Authorization: Bearer <key>"`. Tools: `read_messages`, `send_message`, `request_approval`, `get_approval`, `log_action` (read-only keys get only the read tools).
+- Claude Code via MCP: `claude mcp add --transport http hanbang https://<worker>/mcp --header "Authorization: Bearer <key>"`. Tools: `read_messages`, `send_message`, `request_approval`, `get_approval`, `log_action` (read-only keys get only the read tools).
 - Risky actions (payments, deletions, publishing, messages to outside people, account changes): the agent calls `request_approval`; the group sees ✅/❌ buttons that only the owner can press; the agent acts only after `approved`. Requests expire after 24 hours.
 - Agent posts do not trigger the built-in AIs (no loops). `/agents`, `/revoke 이름`, `/unbind` (blocks all links of the group).
 - An agent sees the room only when it reads it, so it needs its own polling loop or scheduled task. Built-in AIs answer instantly.
@@ -81,5 +81,13 @@ Owner in the group: `/agent 이름` (read + write) or `/agent 이름 read` (read
 
 - Cost: Cloudflare free plan covers normal use. AI calls are billed by each AI company to the key owner, pay as you go, and **separately from app subscriptions** (Claude Pro, ChatGPT Plus, Gemini plans do not cover API use). "다들" costs one call per AI. Suggest a monthly limit in each provider console.
 - Privacy: messages stay in their own D1 database for `KEEP_DAYS` and go to the AI providers they enabled; with `/data on`, matching Notion/Drive text goes to those providers too. Group members should know.
+
+## Calling rules (tell users)
+
+An AI answers only when the message **starts** with its name ("claude, …", "hey gpt …", "Claude and Gemini, …"), when it is `@mentioned`, or when someone replies to its message. Names that are everyday words (Gemini, Solar, Mistral, Grok, Kimi, Perplexity) need a comma or colon: "gemini, …". "everyone, …" or "@all" at the start calls every AI in turn. This keeps normal chat from triggering paid calls.
+
+## Problems and feedback
+
+When the user reports a problem or wants to send feedback: run `deploy.sh status <dir>` (version and AIs), ask what they did and saw, and if useful run `npx wrangler tail` in `<dir>` while they reproduce it. Draft a GitHub issue for https://github.com/microgrooveo/hanbang/issues with that information and **no keys, tokens, agent links or chat content** they have not approved, then let them review and send it. Group members can use `/feedback <text>` in Telegram.
 
 If something fails, read `references/troubleshooting.md` before guessing.

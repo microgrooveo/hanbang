@@ -1,0 +1,20 @@
+name: Something is broken
+description: An AI did not answer, setup failed, a button did nothing…
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Never paste API keys, bot tokens, agent links or your .ai-room.env here."
+  - type: textarea
+    id: what
+    attributes: { label: What happened?, description: "What you did, what you expected, what you saw instead." }
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Version, description: "From https://<your-worker>/health (e.g. 0.5.0)" }
+  - type: dropdown
+    id: where
+    attributes: { label: Where, options: [Install (deploy.sh), Setup page, Telegram group, External agent / MCP, Notion or Drive, Other] }
+  - type: textarea
+    id: logs
+    attributes: { label: Error text, description: "Bot error message, or the relevant lines of `npx wrangler tail` (remove anything secret).", render: text }

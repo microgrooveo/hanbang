@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ai-room installer / updater for Cloudflare Workers + D1. (v0.4)
+# ai-room installer / updater for Cloudflare Workers + D1. (v0.5)
 #
 #   deploy.sh init   <dir>   copy the app into <dir> and create <dir>/.ai-room.env to fill in
 #   deploy.sh deploy <dir>   create/reuse the D1 database, set secrets, deploy, register the Telegram webhook
@@ -139,6 +139,15 @@ deploy)
   sed -e "s/__WORKER_NAME__/$NAME/g" -e "s/__DB_ID__/$DB_ID/g" \
       -e "s/__CLAUDE_MODEL__/$(getv CLAUDE_MODEL)/g" -e "s/__GEMINI_MODEL__/$(getv GEMINI_MODEL)/g" \
       -e "s/__OPENAI_MODEL__/$(getv OPENAI_MODEL)/g" wrangler.toml.tpl > wrangler.toml
+  # First install: a Worker cannot bind to itself before it exists, so deploy once without the SELF binding.
+  if [ -z "$(getv WORKER_URL)" ]; then
+    sed '/#SELF_START/,/#SELF_END/d' wrangler.toml > wrangler.first.toml
+    info "First deploy (creating the Worker)…"
+    FOUT="$($WR deploy --config wrangler.first.toml 2>&1)" || { echo "$FOUT"; die "First deploy failed"; }
+    FURL="$(echo "$FOUT" | grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' | head -1)"
+    [ -n "$FURL" ] && setv WORKER_URL "$FURL"
+    rm -f wrangler.first.toml
+  fi
 
   info "Applying database schema…"
   $WR d1 execute "$DB_NAME" --remote --file schema.sql >/dev/null
@@ -179,7 +188,7 @@ deploy)
   info "Registering the Telegram webhook (a new workers.dev address can take a minute)…"
   RES=""
   for i in 1 2 3 4 5 6 7 8; do
-    RES="$(curl -s "$URL/setup?k=$(getv ADMIN_KEY)" || true)"
+    RES="$(curl -s -H "x-admin-key: $(getv ADMIN_KEY)" "$URL/setup" || true)"
     echo "$RES" | grep -q '"webhook_ok":true' && break
     sleep 8
   done

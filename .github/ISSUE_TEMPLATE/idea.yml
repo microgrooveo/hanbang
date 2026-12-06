@@ -1,0 +1,11 @@
+name: Idea or annoyance
+description: Something that bothered you, or something you wish Hanbang did
+labels: [feedback]
+body:
+  - type: textarea
+    id: idea
+    attributes: { label: What would make Hanbang better for you?, description: "The situation, what got in the way, and what you'd want instead." }
+    validations: { required: true }
+  - type: dropdown
+    id: how_much
+    attributes: { label: How much does it matter?, options: ["Nice to have", "Annoying", "Blocks me from using it"] }

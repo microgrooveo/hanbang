@@ -17,13 +17,18 @@ import { withConfig, handleAdmin, createLoginLink, invalidateConfig } from "./se
 import { CATALOG, activeAIs } from "./ais.js";
 import { personaLine } from "./avatars.js";
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 const TG_MAX = 4000;
 const APPROVAL_TTL = 24 * 3600;
 const MAX_PENDING = 20;
 const ENC = new TextEncoder();
 
-const ALL_WORDS = ["다들", "모두들", "@all", "ai들", "everyone", "all ais"];
+// "Call everyone": only when the message STARTS with one of these (so "Hi everyone!" stays plain chat).
+const ALL_STARTS = ["@all", "@everyone", "everyone,", "everyone:", "everyone?", "everyone -", "all ais", "all of you,", "ai team", "team,", "다들", "모두들", "ai들", "みんな", "皆さん"];
+const ALL_WORDS = ["@all", "@everyone", "everyone", "다들", "모두들", "みんな"]; // for agents' "called" list only
+const COMMON_WORD_NAMES = new Set(["kimi", "solar", "mistral", "grok", "gemini", "perplexity"]);
+const LEAD = /^(?:hey|hi|hello|ok|okay|yo|dear|ねえ|야|저기)[\s,]+/i;
+const JOINERS = /^(?:[\s,\/&+]+|and\s+|or\s+|then\s+|이랑\s*|랑\s*|하고\s*|와\s*|과\s*|と\s*)+/i;
 
 // ---------- i18n ----------
 const T = {
@@ -51,9 +56,9 @@ const T = {
     ai_fail: (l, e) => `${l} 호출에 실패했어요: ${e}`,
     help: (ais) => [
       "한방 사용법",
-      `· 부르기: 이름을 넣어 말하면 그 AI가 답해요. 사용 가능: ${ais || "없음"}`,
+      `· 부르기: 메시지를 AI 이름으로 시작하거나("클로드, …"), @이름, 또는 AI 답에 답장하기. 사용 가능: ${ais || "없음"}`,
       "· 모두 부르기: \"다들\" → 순서대로 답하고, 뒤 AI는 앞 AI 답을 보고 답해요",
-      "· /whoami 내 id · /lang ko|en 언어 · 주인은 /settings 로 AI 고르기·키 넣기",
+      "· /whoami 내 id · /lang ko|en 언어 · /feedback 의견 보내기 · 주인은 /settings 로 AI 고르기·키 넣기",
       "주인 전용: /bind 연결 · /unbind 끊기 · /agent 이름 [read|write] 외부 AI 주소 · /agents 목록 · /revoke 이름 · /log 작업 기록 · /data on|off 내 노션·드라이브 참고",
       "자료 참고: 주인이 \"클로드, 노션에서 회의록 찾아 요약해 줘\"처럼 노션·드라이브·자료를 말하면 읽기 전용으로 찾아 참고해요.",
       "외부 AI가 결제·삭제·발행 같은 일을 하려면 승인 버튼으로 주인 확인을 받아요.",
@@ -76,6 +81,8 @@ const T = {
     data_none: "자료에서 관련 문서를 찾지 못했어요. 자료 없이 답할게요.",
     settings_dm: (l) => `설정 페이지 링크예요(15분, 한 번만 열려요). 여기서 AI를 고르고 API 키를 넣어요. 다른 사람에게 보내지 마세요.\n\n${l}`,
     settings_sent: "설정 링크를 주인에게 1:1로 보냈어요.",
+    fb_usage: "형식: /feedback 불편했던 점이나 바라는 점",
+    fb_saved: (u) => `고마워요! 이 방 기록(/log)에 저장했어요. 개발자에게도 보내려면 아래 링크를 눌러 주세요(보내기 전에 내용을 확인할 수 있어요).\n${u}`,
     no_ai: "아직 참여 중인 AI가 없어요. 주인이 /settings 에서 AI를 고르고 키를 넣어 주세요.",
   },
   en: {
@@ -102,9 +109,10 @@ const T = {
     ai_fail: (l, e) => `${l} call failed: ${e}`,
     help: (ais) => [
       "How to use Hanbang",
-      `· Call an AI by name in your message. On: ${ais || "none"}`,
-      "· \"everyone\" calls all of them in turn; later AIs see earlier answers",
-      "· /whoami your id · /lang ko|en language · owner: /settings to pick AIs and add keys",
+      `· AIs on: ${ais || "none"}`,
+      "· \"everyone, …\" (at the start) calls all of them in turn; later AIs see earlier answers",
+      "· Start a message with a name: \"claude, …\", \"hey gpt …\", \"@gemini …\", or reply to an AI's message",
+      "· /whoami your id · /lang en|ko language · /feedback tell us what to improve · owner: /settings to pick AIs and add keys",
       "Owner: /bind connect · /unbind · /agent name [read|write] external AI link · /agents · /revoke name · /log activity log · /data on|off use my Notion/Drive",
       "Data: when the owner says e.g. \"claude, find the meeting notes in notion\", the AIs read matching docs (read only).",
       "External AIs must get the owner's OK (approval button) before payments, deletions or publishing.",
@@ -127,6 +135,8 @@ const T = {
     data_none: "Found nothing relevant in your data. Answering without it.",
     settings_dm: (l) => `Your settings link (15 minutes, opens once). Pick AIs and add API keys there. Do not share it.\n\n${l}`,
     settings_sent: "Sent the settings link to the owner privately.",
+    fb_usage: "Usage: /feedback what bothered you or what you wish it did",
+    fb_saved: (u) => `Thanks! Saved in this group activity log (/log). To send it to the Hanbang developer too, open this link (you can review it first):\n${u}`,
     no_ai: "No AI has joined yet. The owner can pick AIs and add keys with /settings.",
   },
 };
@@ -162,6 +172,7 @@ async function route(req, env, ctx) {
   if (p === "/setup" && req.method === "GET") return setup(req, env, url);
   if (p === "/tg" && req.method === "POST") return telegramWebhook(req, env, ctx);
   if (p === "/mcp") return mcp(req, env, url);
+  if (p === "/internal/run" && req.method === "POST") return internalRun(req, env, ctx);
 
   const m = p.match(/^\/a\/([A-Za-z0-9_-]{20,})(\/msgs|\/send|\/approval|\/log)?$/);
   if (m) {
@@ -196,7 +207,8 @@ async function route(req, env, ctx) {
 // ---------- setup / ownership ----------
 
 async function setup(req, env, url) {
-  if (!env.ADMIN_KEY || !safeEq(url.searchParams.get("k") || "", env.ADMIN_KEY)) return json({ error: "forbidden" }, 403);
+  const given = req.headers.get("x-admin-key") || url.searchParams.get("k") || "";
+  if (!env.ADMIN_KEY || !safeEq(given, env.ADMIN_KEY)) return json({ error: "forbidden" }, 403);
   await setSetting(env, "origin", url.origin);
   const r = await tg(env, "setWebhook", {
     url: `${url.origin}/tg`,
@@ -211,7 +223,8 @@ async function setup(req, env, url) {
     { command: "log", description: "Activity log (owner) / 작업 기록" },
     { command: "settings", description: "Pick AIs, add API keys (owner) / AI 고르기·키 넣기" },
     { command: "data", description: "Use my Notion/Drive on|off (owner) / 내 자료 참고" },
-    { command: "lang", description: "ko | en" },
+    { command: "feedback", description: "Tell us what to improve / 의견 보내기" },
+    { command: "lang", description: "en | ko" },
   ] });
   const me = await tg(env, "getMe", {});
   if (me && me.ok) await setSetting(env, "bot_username", me.result.username);
@@ -279,8 +292,14 @@ async function telegramWebhook(req, env, ctx) {
 
   await saveMsg(env, chatId, who, body, "tg", msg.message_id);
   const called = whoIsCalled(env, body);
-  if (!called.length && !activeAIs(env).length && ALL_WORDS.some((w) => body.toLowerCase().includes(w))) await say(env, chatId, L(lang).no_ai);
-  if (called.length) ctx.waitUntil(runAIs(env, chatId, called, msg.message_id, lang, { body, isOwner, dataOn: !!chat.data_on, who }));
+  const rt = msg.reply_to_message;
+  if (!called.length && rt && rt.from && rt.from.is_bot) {
+    const prev = await env.DB.prepare("SELECT who FROM messages WHERE chat_id = ? AND tg_msg_id = ? AND source = 'ai' LIMIT 1").bind(chatId, rt.message_id).first();
+    const p = prev && activeProviders(env).find((x) => x.label === prev.who);
+    if (p) called.push(p);
+  }
+  if (!called.length && !activeAIs(env).length && ALL_STARTS.some((w) => body.toLowerCase().startsWith(w))) await say(env, chatId, L(lang).no_ai);
+  if (called.length) ctx.waitUntil(startRun(env, chatId, called, msg.message_id, lang, { body, isOwner, dataOn: !!chat.data_on, who }));
   return new Response("ok");
 }
 
@@ -302,6 +321,15 @@ async function handleCommand(env, cmd, c) {
   }
   if (name === "whoami") { await say(env, c.chatId, s.whoami({ who: c.who, id: c.fromId, chat: c.chatId, owner: c.isOwner })); return true; }
   if (name === "help" || name === "start") { await say(env, c.chatId, s.help(aiList(env))); return true; }
+  if (name === "feedback") {
+    const text = (arg || "").trim().slice(0, 1500);
+    if (!text) { await say(env, c.chatId, s.fb_usage); return true; }
+    await audit(env, c.chatId, c.who, "feedback", text);
+    const base = env.FEEDBACK_URL || "https://github.com/microgrooveo/hanbang/issues/new";
+    const q = `?labels=feedback&title=${encodeURIComponent("[feedback] " + text.slice(0, 60))}&body=${encodeURIComponent(`${text}\n\n---\nHanbang ${VERSION} · AIs: ${activeAIs(env).map((x) => x.label).join(", ") || "none"} · lang: ${c.lang}`)}`;
+    await say(env, c.chatId, s.fb_saved(base.includes("github.com") ? base + q : base));
+    return true;
+  }
   if (name === "lang") {
     const l = (arg || "").toLowerCase();
     if (!["ko", "en"].includes(l)) { await say(env, c.chatId, s.lang_usage); return true; }
@@ -447,28 +475,72 @@ function displayName(from) {
 function activeProviders(env) { return activeAIs(env); }
 function aiList(env) { return activeAIs(env).map((x) => `${x.label}(${x.names[0]})`).join(", "); }
 
+// Who is being called? Rules (to avoid surprise bills):
+//  1. the message starts with AI names: "claude, …", "hey gpt …", "Claude and Gemini, …", "제미나이랑 클로드 …"
+//  2. "@name" anywhere in the message
+//  3. the message starts with an "everyone" word ("everyone, …", "@all", "다들 …") → every active AI
+//  (replying to an AI's message also calls it; that is handled with the Telegram reply info)
 function whoIsCalled(env, body) {
-  const t = body.toLowerCase();
   const active = activeProviders(env);
-  if (ALL_WORDS.some((w) => (latin(w) ? findWord(t, w) >= 0 : t.includes(w)))) return active;
+  const t = body.toLowerCase().trim();
+  if (ALL_STARTS.some((w) => t.startsWith(w))) return active;
   const hits = [];
-  for (const p of active) {
-    let pos = -1;
-    for (const n of p.names) {
-      const i = latin(n) ? findWord(t, n) : t.indexOf(n);
-      if (i >= 0 && (pos < 0 || i < pos)) pos = i;
+  const add = (p) => { if (!hits.includes(p)) hits.push(p); };
+  let rest = t.replace(/^@/, "").replace(LEAD, "").replace(/^@/, "");
+  for (let guard = 0; guard < 12; guard++) {
+    let found = null, len = 0;
+    for (const p of active) for (const n of p.names) {
+      if (rest.startsWith(n) && n.length > len) {
+        const after = rest.slice(n.length);
+        // Names that are also everyday words need "name," / "name:" / "name?" (or @name): "solar panels" stays chat.
+        const ok = latin(n) ? (COMMON_WORD_NAMES.has(n) ? /^\s*([,:!?]|$)/.test(after) : !/^[a-z0-9]/.test(after)) : true;
+        if (ok) { found = p; len = n.length; }
+      }
     }
-    if (pos >= 0) hits.push({ p, pos });
+    if (!found) break;
+    add(found);
+    rest = rest.slice(len).replace(/^(?:아|야|님|씨|さん|くん|ちゃん)(?=[\s,!?.]|$)/, "").replace(JOINERS, "").replace(/^@/, "");
   }
-  return hits.sort((a, b) => a.pos - b.pos).map((h) => h.p); // answer in the order they were named
+  for (const p of active) for (const n of p.names) {
+    if (new RegExp(`(^|[^a-z0-9_])@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`).test(t)) add(p);
+  }
+  return hits;
 }
-function latin(s) { return /^[a-z ]+$/.test(s); }
+function latin(s) { return /^[a-z0-9 ]+$/.test(s); }
 function findWord(t, w) {
   const m = t.match(new RegExp(`(^|[^a-z0-9])@?${w}([^a-z0-9]|$)`));
   return m ? m.index : -1;
 }
 
-async function runAIs(env, chatId, providers, replyTo, lang, ask = {}) {
+// Each AI runs in its own Worker invocation, chained through the SELF service binding. On the free plan
+// waitUntil() only lasts 30 s after the response, and one invocation may make 50 outside requests, so a
+// "call everyone" round with many AIs must not run in a single invocation.
+async function startRun(env, chatId, providers, replyTo, lang, ask = {}) {
+  const refs = await lookupData(env, chatId, lang, ask);
+  const job = { chatId, ids: providers.map((p) => p.id), replyTo, lang, refs };
+  if (env.SELF) return chain(env, job);
+  return runAIs(env, chatId, providers, replyTo, lang, refs); // no service binding (old config / tests): inline
+}
+async function internalKey(env) { return (await sha256(`internal:${env.ADMIN_KEY}`)).slice(0, 40); }
+async function chain(env, job) {
+  await env.SELF.fetch("https://self/internal/run", {
+    method: "POST", headers: { "content-type": "application/json", "x-internal": await internalKey(env) }, body: JSON.stringify(job),
+  });
+}
+async function internalRun(req, env, ctx) {
+  if (!env.ADMIN_KEY || !safeEq(req.headers.get("x-internal") || "", await internalKey(env))) return new Response("forbidden", { status: 403 });
+  const job = await req.json().catch(() => null);
+  if (!job || !Array.isArray(job.ids) || !job.ids.length) return new Response("ok");
+  const [id, ...rest] = job.ids;
+  ctx.waitUntil((async () => {
+    const p = activeProviders(env).find((x) => x.id === id);
+    if (p) await runAIs(env, job.chatId, [p], job.replyTo, job.lang, job.refs || "");
+    if (rest.length) await chain(env, { ...job, ids: rest });
+  })());
+  return new Response("accepted", { status: 202 });
+}
+
+async function lookupData(env, chatId, lang, ask) {
   const s = L(lang);
   let refs = "";
   if (ask.body && wantsData(ask.body) && dataSources(env).length) {
@@ -484,9 +556,15 @@ async function runAIs(env, chatId, providers, replyTo, lang, ask = {}) {
       }
     }
   }
+  return refs;
+}
+
+async function runAIs(env, chatId, providers, replyTo, lang, refs = "") {
+  const s = L(lang);
   for (const p of providers) {
     if (await overBudget(env, chatId)) { await say(env, chatId, s.budget); return; }
     let answer;
+    await tg(env, "sendChatAction", { chat_id: chatId, action: "typing" }, p.bot).catch(() => {});
     try {
       answer = await callProvider(env, p, await recentTranscript(env, chatId), lang, refs);
     } catch (e) {
@@ -497,8 +575,8 @@ async function runAIs(env, chatId, providers, replyTo, lang, ask = {}) {
     // Optional: each AI speaks from its own Telegram bot (TG_TOKEN_CLAUDE / _GEMINI / _GPT), so it shows up
     // as its own member with its own name and picture. Falls back to the hub bot if that bot is not in the group.
     const own = p.bot;
-    let ids = own ? await sayLong(env, chatId, answer, replyTo, own) : [];
-    if (!ids.length) ids = await sayLong(env, chatId, `🤖 ${p.label}\n${answer}`, replyTo);
+    let ids = own ? await sayLong(env, chatId, answer, replyTo, own, true) : [];
+    if (!ids.length) ids = await sayLong(env, chatId, `🤖 ${p.label}\n${answer}`, replyTo, null, true);
     await saveMsg(env, chatId, p.label, answer, "ai", ids[0] || null);
   }
 }
@@ -566,8 +644,15 @@ async function callProvider(env, p, transcript, lang, refs) {
   return null;
 }
 
+const AI_TIMEOUT_MS = 25000; // stay inside the 30 s an invocation may keep working after its response
 async function postJSON(u, headers, body) {
-  const res = await fetch(u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  let res;
+  try {
+    res = await fetch(u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
+  } catch (e) {
+    if (e && (e.name === "TimeoutError" || e.name === "AbortError")) throw new Error("timed out after 25 s; try a faster model in /settings");
+    throw e;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(data.error && (data.error.message || data.error.type)) || ""}`.trim());
   return data;
@@ -585,8 +670,11 @@ async function readRoom(env, agent, sinceRaw) {
   const rows = await env.DB.prepare("SELECT id, who, text, source, ts FROM messages WHERE chat_id = ? AND id > ? ORDER BY id LIMIT 100").bind(agent.chat_id, since).all();
   const msgs = rows.results || [];
   const me = agent.name.toLowerCase();
-  const called = msgs.filter((m) => m.who !== agent.name && m.source !== "sys" &&
-    (m.text.toLowerCase().includes(me) || ALL_WORDS.some((w) => m.text.toLowerCase().includes(w))));
+  const called = msgs.filter((m) => {
+    if (m.who === agent.name || m.source === "sys") return false;
+    const t = m.text.toLowerCase().trim().replace(/^@/, "").replace(LEAD, "");
+    return t.startsWith(me) || m.text.toLowerCase().includes("@" + me) || ALL_STARTS.some((w) => m.text.toLowerCase().trim().startsWith(w));
+  });
   return {
     you: agent.name, role: agent.role, msgs, called,
     next_since: msgs.length ? msgs[msgs.length - 1].id : since,
@@ -873,15 +961,33 @@ async function tg(env, method, payload, token) {
   return res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
 }
 async function say(env, chatId, t, replyTo) { return (await sayLong(env, chatId, t, replyTo))[0]; }
-async function sayLong(env, chatId, t, replyTo, token) {
+async function sayLong(env, chatId, t, replyTo, token, rich) {
   const ids = [];
-  for (const part of chunk(t, TG_MAX)) {
+  for (const part of chunk(t, rich ? 3500 : TG_MAX)) {
     const payload = { chat_id: chatId, text: part, disable_web_page_preview: true };
     if (replyTo && !ids.length) payload.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
-    const r = await tg(env, "sendMessage", payload, token);
+    let r = null;
+    if (rich) r = await tg(env, "sendMessage", { ...payload, text: mdToTgHtml(part), parse_mode: "HTML" }, token);
+    if (!r || !r.ok) r = await tg(env, "sendMessage", payload, token); // plain text if Telegram rejects the HTML
     if (r && r.ok) ids.push(r.result.message_id);
   }
   return ids;
+}
+
+// Small Markdown → Telegram HTML converter for AI answers (bold, italic, code, links, headings).
+export function mdToTgHtml(md) {
+  const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const blocks = [];
+  let s = md.replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_, code) => { blocks.push(`<pre>${esc(code.replace(/\n$/, ""))}</pre>`); return `\u0000${blocks.length - 1}\u0000`; });
+  s = esc(s)
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/__([^_\n]+)__/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, "$1<i>$2</i>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, txt, u) => `<a href="${u.replace(/"/g, "&quot;")}">${txt}</a>`)
+    .replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>")
+    .replace(/^\s*[-*]\s+/gm, "• ");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
 }
 function chunk(t, n) {
   const out = [];
@@ -915,4 +1021,4 @@ function safeEq(a, b) {
 function json(o, status = 200) { return new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json; charset=utf-8" } }); }
 function text(t) { return new Response(t, { headers: { "content-type": "text/plain; charset=utf-8" } }); }
 
-export const _test = { whoIsCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
+export const _test = { mdToTgHtml, whoIsCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };

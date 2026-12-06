@@ -120,7 +120,7 @@ await t("bad webhook secret → 403", async () => {
 await t("setup needs admin key", async () => { assert.equal((await call("/setup?k=wrong")).status, 403); });
 let claim;
 await t("setup: webhook (with buttons), commands, claim code, version", async () => {
-  const r = await (await call("/setup?k=adminkey123")).json();
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
   assert.equal(r.webhook_ok, true); assert.equal(r.version, mod.VERSION);
   assert.deepEqual(r.ais, ["Claude", "Gemini"]);
   const wh = tgCalls.find((c) => c[0] === "setWebhook")[1];
@@ -397,6 +397,57 @@ await t("clearing a page key removes it; /health lists AIs; logout ends session"
   await adm("/admin/save", { KEY_DEEPSEEK: "", CUSTOM1_KEY: "" });
   const h = await (await call("/health")).json(); assert.ok(!h.ais.includes("DeepSeek")); assert.equal(h.version, mod.VERSION);
   await adm("/admin/logout"); assert.equal((await call("/admin", { headers: { cookie } })).status, 401);
+});
+
+// ---- v0.5 beta-test fixes ----
+await t("normal chat never calls AIs (no surprise bills)", async () => {
+  aiCalls.length = 0;
+  for (const m of ["Hi everyone, how was the weekend?", "Thanks everyone!", "My friend Claude says hi", "What does GPT stand for?", "My sign is gemini"])
+    await upd(GROUP2, OTHER, m, "group", uid++, "en");
+  assert.equal(aiCalls.length, 0);
+});
+await t("reply to an AI's message calls that AI", async () => {
+  aiCalls.length = 0; await upd(GROUP2, OTHER, "gemini, give me a number", "group", uid++, "en");
+  const aiMsgId = sent[sent.length - 1] && tgCalls.filter((c) => c[0] === "sendMessage").length + 1000;
+  const row = db.prepare("SELECT tg_msg_id FROM messages WHERE source = 'ai' AND who = 'Gemini' ORDER BY id DESC LIMIT 1").get();
+  aiCalls.length = 0;
+  await call("/tg", { method: "POST", headers: H, body: JSON.stringify({ update_id: uid++, message: { message_id: 7777, chat: { id: GROUP2, type: "group" }, from: { id: OTHER, first_name: "손님", language_code: "en" }, text: "why that one?", reply_to_message: { message_id: row.tg_msg_id, from: { id: 999, is_bot: true } } } }) });
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["gemini"]);
+});
+await t("typing indicator before each AI answer", async () => {
+  const n = tgCalls.filter((c) => c[0] === "sendChatAction").length;
+  await upd(GROUP2, OTHER, "claude, ping", "group", uid++, "en");
+  assert.equal(tgCalls.filter((c) => c[0] === "sendChatAction").length, n + 1);
+});
+await t("AI markdown sent as Telegram HTML; plain-text fallback if rejected", async () => {
+  const f = globalThis.fetch; let rejected = null;
+  globalThis.fetch = async (u, o) => {
+    if (u.startsWith("https://api.anthropic.com/v1/messages")) return new Response(JSON.stringify({ content: [{ type: "text", text: "**Yes** <tag>" }] }));
+    if (u.endsWith("/sendMessage") && JSON.parse(o.body).parse_mode === "HTML" && !rejected) { rejected = JSON.parse(o.body); return new Response(JSON.stringify({ ok: false, description: "can't parse entities" })); }
+    return f(u, o);
+  };
+  await upd(GROUP2, OTHER, "claude, format test", "group", uid++, "en");
+  assert.match(rejected.text, /<b>Yes<\/b> &lt;tag&gt;/, "HTML tried first");
+  const plain = tgCalls.filter((c) => c[0] === "sendMessage").pop()[1];
+  assert.equal(plain.parse_mode, undefined); assert.match(plain.text, /\*\*Yes\*\* <tag>/, "fallback is plain text");
+  globalThis.fetch = f;
+});
+await t("'everyone' round runs one AI per invocation via SELF, in order", async () => {
+  const invocations = [];
+  env.SELF = { fetch: async (u, init) => { invocations.push(JSON.parse(init.body).ids); return call(new URL(u).pathname, init); } };
+  aiCalls.length = 0; await upd(GROUP2, OTHER, "everyone, one word each", "group", uid++, "en");
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["claude", "gemini"]);
+  assert.deepEqual(invocations, [["claude", "gemini"], ["gemini"]], "each step is its own invocation");
+  assert.match(aiCalls[1][1].contents[0].parts[0].text, /\[Claude \(AI\)\] 클로드 답변/, "2nd AI still sees the 1st answer");
+  assert.equal((await call("/internal/run", { method: "POST", headers: { "x-internal": "nope" }, body: "{}" })).status, 403);
+  delete env.SELF;
+});
+await t("/feedback: saved to log, prefilled issue link, usage hint", async () => {
+  await upd(GROUP2, OTHER, "/feedback", "group", uid++, "en"); assert.match(last(), /Usage: \/feedback/);
+  await upd(GROUP2, OTHER, "/feedback answers are too long", "group", uid++, "en");
+  assert.match(last(), /issues\/new\?labels=feedback&title=%5Bfeedback%5D%20answers%20are%20too%20long/);
+  const row = db.prepare("SELECT action, detail FROM audit WHERE action = 'feedback' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(row.detail, "answers are too long");
 });
 
 // ---- limits + misc ----
