@@ -71,8 +71,6 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 
 In Git Bash (Windows) or a terminal, paste this one line (in Git Bash: **Shift+Insert** or right-click → Paste). Your keys, data and groups stay. The setup page opens when it is done.
 
-Installed with the Deploy button? Updates come through your GitHub copy: on GitHub press **Sync fork**, and Cloudflare redeploys by itself.
-
 ```bash
 rm -rf ~/hanbang-src && git clone --depth 1 https://github.com/microgrooveo/hanbang ~/hanbang-src && rm -rf ~/.claude/skills/hanbang && cp -r ~/hanbang-src/skills/hanbang ~/.claude/skills/hanbang && bash ~/hanbang-src/skills/hanbang/scripts/deploy.sh update ~/hanbang
 ```

@@ -56,8 +56,6 @@
 
 Git Bash(Windows)나 터미널에 이 한 줄을 붙여 넣으세요(Git Bash는 **Shift+Insert** 또는 마우스 오른쪽 → Paste). 키·데이터·그룹은 그대로예요. 끝나면 설정 페이지가 열려요.
 
-버튼으로 설치했다면 내 GitHub 사본에서 **Sync fork**를 누르면 Cloudflare가 알아서 다시 배포해요.
-
 ```bash
 rm -rf ~/hanbang-src && git clone --depth 1 https://github.com/microgrooveo/hanbang ~/hanbang-src && rm -rf ~/.claude/skills/hanbang && cp -r ~/hanbang-src/skills/hanbang ~/.claude/skills/hanbang && bash ~/hanbang-src/skills/hanbang/scripts/deploy.sh update ~/hanbang
 ```
