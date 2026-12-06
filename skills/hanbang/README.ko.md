@@ -27,7 +27,7 @@
 
 ```bash
 bash scripts/deploy.sh init ~/hanbang     # 폴더와 설정 파일 생성
-# ~/hanbang/.한방.env 에 텔레그램 봇 토큰과 AI 키 하나 이상 입력 (채팅 말고 파일에 직접)
+# ~/hanbang/.ai-room.env 에 텔레그램 봇 토큰과 AI 키 하나 이상 입력 (채팅 말고 파일에 직접)
 bash scripts/deploy.sh deploy ~/hanbang   # Cloudflare 로그인 → 배포 → 웹훅 등록
 ```
 
