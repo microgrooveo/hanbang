@@ -52,6 +52,16 @@
 - 설정 페이지를 잃어버렸다면 봇에게 1:1로 `/settings`를 보내거나, 내 워커 주소로 들어가 설정 비밀번호로 로그인하세요.
 - 불편한 점이나 원하는 기능은 채팅에서 `/feedback`으로 보내거나 [이슈](https://github.com/microgrooveo/hanbang/issues/new/choose)에 남겨 주세요.
 
+## 업데이트 (클로드 코드로 설치한 경우)
+
+Git Bash(Windows)나 터미널에 이 한 줄을 붙여 넣으세요(Git Bash는 **Shift+Insert** 또는 마우스 오른쪽 → Paste). 키·데이터·그룹은 그대로예요. 끝나면 설정 페이지가 열려요.
+
+버튼으로 설치했다면 내 GitHub 사본에서 **Sync fork**를 누르면 Cloudflare가 알아서 다시 배포해요.
+
+```bash
+rm -rf ~/hanbang-src && git clone --depth 1 https://github.com/microgrooveo/hanbang ~/hanbang-src && rm -rf ~/.claude/skills/hanbang && cp -r ~/hanbang-src/skills/hanbang ~/.claude/skills/hanbang && bash ~/hanbang-src/skills/hanbang/scripts/deploy.sh update ~/hanbang
+```
+
 ## 면책
 
 한방은 "있는 그대로" 제공되는 무료 소프트웨어이며, 어떤 보증도 하지 않아요([LICENSE](../../LICENSE)). 설치한 사람이 자기 계정에서 운영해요. API 키 관리, AI 회사가 청구하는 요금, 각 AI 회사와 채팅 앱의 약관 준수, 그리고 그룹 사람들에게 메시지가 AI 서비스로 전송된다는 사실을 알리는 일은 모두 설치한 사람의 책임이에요. 한방은 여기 이름이 나온 Anthropic, Google, OpenAI, Telegram, Discord, LINE 등 어떤 회사와도 관계가 없어요.

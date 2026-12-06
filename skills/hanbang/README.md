@@ -67,6 +67,16 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 - Something broken or missing? Use `/feedback` in the chat or [open an issue](https://github.com/microgrooveo/hanbang/issues/new/choose).
 - Troubleshooting: [`references/troubleshooting.md`](references/troubleshooting.md).
 
+## Update (installed with Claude Code)
+
+In Git Bash (Windows) or a terminal, paste this one line (in Git Bash: **Shift+Insert** or right-click → Paste). Your keys, data and groups stay. The setup page opens when it is done.
+
+Installed with the Deploy button? Updates come through your GitHub copy: on GitHub press **Sync fork**, and Cloudflare redeploys by itself.
+
+```bash
+rm -rf ~/hanbang-src && git clone --depth 1 https://github.com/microgrooveo/hanbang ~/hanbang-src && rm -rf ~/.claude/skills/hanbang && cp -r ~/hanbang-src/skills/hanbang ~/.claude/skills/hanbang && bash ~/hanbang-src/skills/hanbang/scripts/deploy.sh update ~/hanbang
+```
+
 ## Disclaimer
 
 Hanbang is free software provided "as is", without warranty (see [LICENSE](../../LICENSE)). You run it on your own accounts. You are responsible for your API keys, for the costs that AI companies bill you, for following each AI company's and chat app's terms, and for telling the people in your groups that their messages are sent to AI services. Hanbang is not affiliated with Anthropic, Google, OpenAI, Telegram, Discord, LINE or any other company named here.
