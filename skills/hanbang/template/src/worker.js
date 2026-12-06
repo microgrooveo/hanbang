@@ -617,6 +617,16 @@ function systemPrompt(p, lang, step = {}) {
 const MAX_OUT = 800; // answer length cap per call (cost guard)
 // If a provider says the model does not exist (renamed or retired), switch once to a model this key can use and remember it.
 async function callProvider(env, p, transcript, lang, refs, step = {}) {
+  // No model saved yet (e.g. the key was saved while the key check failed): pick one now from what this key can use.
+  if (!p.model && p.keyField && p.modelField) {
+    const t = await testField(env, p.keyField).catch((e) => ({ ok: false, error: String((e && e.message) || e) }));
+    const pick = t && t.ok && t.models && t.models.length ? preferredModel(p.id, t.models) : "";
+    if (!pick) throw new Error((lang === "en" ? "the key check failed" : "키 확인에 실패했어요") + (t && t.error ? `: ${t.error}` : ""));
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)").bind(`cfg:${p.modelField}`, pick).run();
+    invalidateConfig();
+    await audit(env, "-", "system", "model_switch", `${p.id}: (none) -> ${pick}`);
+    p = { ...p, model: pick };
+  }
   try {
     return await callProviderOnce(env, p, transcript, lang, refs, step);
   } catch (e) {
