@@ -101,7 +101,7 @@ async function route(req, env, ctx) {
 // ---------- setup / ownership ----------
 
 async function setup(req, env, url) {
-  const given = req.headers.get("x-admin-key") || url.searchParams.get("k") || "";
+  const given = req.headers.get("x-admin-key") || ""; // header only: keys in URLs end up in logs
   if (!env.ADMIN_KEY || !safeEq(given, env.ADMIN_KEY)) return json({ error: "forbidden" }, 403);
   await setSetting(env, "origin", url.origin);
   const out = { version: VERSION, ais: activeAIs(env).map((x) => x.label), data: dataSources(env) };

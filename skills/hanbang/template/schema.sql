@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS chats (
   chat_id TEXT PRIMARY KEY,
   title TEXT,
   bound_at INTEGER NOT NULL,
-  lang TEXT NOT NULL DEFAULT 'ko',
+  lang TEXT NOT NULL DEFAULT 'en',
   data_on INTEGER NOT NULL DEFAULT 0   -- owner's Notion/Drive lookup allowed in this group
 );
 
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS secrets (
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,            -- 'login' | 'session'
-  lang TEXT NOT NULL DEFAULT 'ko',
+  lang TEXT NOT NULL DEFAULT 'en',
   exp INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );

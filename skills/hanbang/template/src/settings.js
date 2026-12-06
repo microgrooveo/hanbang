@@ -79,7 +79,7 @@ async function decrypt(env, iv, ct) {
 export async function createLoginLink(env, origin, lang) {
   const t = rand(24);
   await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'login', ?, ?, 0)")
-    .bind(await sha256(t), lang === "en" ? "en" : "ko", now() + LOGIN_TTL).run();
+    .bind(await sha256(t), ["en", "ja", "ko"].includes(lang) ? lang : "en", now() + LOGIN_TTL).run();
   await env.DB.prepare("DELETE FROM sessions WHERE exp < ?").bind(now() - 86400).run();
   return `${origin}/admin/login?t=${t}`;
 }
