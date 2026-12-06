@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ai-room installer / updater for Cloudflare Workers + D1. (v0.5)
+# ai-room installer / updater for Cloudflare Workers + D1. (v0.6)
 #
 #   deploy.sh init   <dir>   copy the app into <dir> and create <dir>/.ai-room.env to fill in
 #   deploy.sh deploy <dir>   create/reuse the D1 database, set secrets, deploy, register the Telegram webhook
@@ -51,14 +51,14 @@ init)
   [ -f "$ENVF" ] && die "$ENVF already exists. Use: deploy.sh deploy $DIR"
   copy_app
   cat > "$ENVF" <<'EOF'
-# ai-room settings. Fill in the blanks yourself; keep this file private (it is in .gitignore).
+# Hanbang settings. Fill in the blanks yourself; keep this file private (it is in .gitignore).
 # Worker name: lowercase letters, numbers, dashes. It becomes https://<name>.<your-subdomain>.workers.dev
 WORKER_NAME=hanbang
 
-# From @BotFather on Telegram: /newbot → copy the token
+# Telegram (optional): @BotFather → /newbot → copy the token. Leave empty to use only Discord/LINE.
 TG_TOKEN=
 
-# AI keys: easiest is the setup page after deploy (send /settings to your bot), which also shows
+# AI keys: easiest is the setup page (the installer prints its link), which also shows
 # where to get each key and lists 10+ AIs. You can also put Claude / Gemini / GPT keys here.
 ANTHROPIC_API_KEY=
 GEMINI_API_KEY=
@@ -104,11 +104,14 @@ deploy)
   [ -f "$ENVF" ] || die "No $ENVF. Run: deploy.sh init $DIR"
   NAME="$(getv WORKER_NAME)"; TG_TOKEN="$(getv TG_TOKEN)"
   [[ "$NAME" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "WORKER_NAME must be lowercase letters, numbers and dashes"
-  [ -n "$TG_TOKEN" ] || die "TG_TOKEN is empty in $ENVF"
 
-  info "Checking the Telegram bot token…"
-  TGME="$(curl -s "https://api.telegram.org/bot${TG_TOKEN}/getMe" || true)"
-  echo "$TGME" | grep -q '"ok":true' || die "Telegram rejected TG_TOKEN. Copy it again from @BotFather."
+  if [ -n "$TG_TOKEN" ]; then
+    info "Checking the Telegram bot token…"
+    TGME="$(curl -s "https://api.telegram.org/bot${TG_TOKEN}/getMe" || true)"
+    echo "$TGME" | grep -q '"ok":true' || die "Telegram rejected TG_TOKEN. Copy it again from @BotFather."
+  else
+    info "No TG_TOKEN: skipping Telegram (connect Discord or LINE on the setup page)."
+  fi
 
   cd "$DIR"
   WR="npx --yes wrangler@4"
@@ -196,14 +199,17 @@ deploy)
 
   node -e '
     const r=JSON.parse(process.argv[1]);
-    console.log("\n✅ Deployed: "+process.argv[2]);
-    console.log("   Bot: @"+r.bot_username+"   AIs on: "+(r.ais.join(", ")||"none")+"   Data: "+((r.data||[]).join(", ")||"none"));
-    console.log("\nNext steps (in Telegram):");
+    console.log("\n✅ Deployed: "+process.argv[2]+"  (v"+r.version+")");
+    console.log("\n👉 Open your setup page now (link works once, for 15 minutes):\n   "+r.settings_link);
+    console.log("   There: connect Telegram/Discord/LINE, pick AIs, paste API keys, set spending limits.");
+    if(r.telegram==="off"){ process.exit(0); }
+    console.log("\nTelegram bot: @"+r.bot_username+"   AIs on: "+(r.ais.join(", ")||"none (add them on the setup page)"));
+    console.log("\nNext steps in Telegram:");
     let n=1;
     if(r.claim_command) console.log(`  ${n++}. Open a 1:1 chat with @${r.bot_username} and send:  ${r.claim_command}`);
     console.log(`  ${n++}. In @BotFather: /setprivacy → choose @${r.bot_username} → Disable  (so the bot sees "클로드" without a slash)`);
     console.log(`  ${n++}. Add @${r.bot_username} to your group (remove and re-add it if it was already there), then send /bind in the group`);
-    console.log(`  ${n++}. In the 1:1 chat send /settings → open the link → pick AIs and paste their API keys (the page shows where to get them)`);
+    console.log(`  ${n++}. Later, /settings in the 1:1 chat gives you a new setup page link`);
     console.log(`  ${n++}. Say "클로드 안녕" or "다들 자기소개 해 줘" in the group`);
   ' "$RES" "$URL"
   ;;

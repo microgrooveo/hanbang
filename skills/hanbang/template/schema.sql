@@ -1,4 +1,4 @@
--- ai-room D1 schema (v0.4). Safe to re-run (IF NOT EXISTS).
+-- ai-room D1 schema (v0.6). Safe to re-run (IF NOT EXISTS).
 -- Columns added after v0.1 are also added by deploy.sh with ALTER TABLE for existing installs.
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -78,4 +78,20 @@ CREATE TABLE IF NOT EXISTS sessions (
   lang TEXT NOT NULL DEFAULT 'ko',
   exp INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
+);
+
+-- v0.6: AI calls and tokens per day and AI (spending guard + usage shown on the setup page)
+CREATE TABLE IF NOT EXISTS usage (
+  day TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  calls INTEGER NOT NULL DEFAULT 0,
+  in_tok INTEGER NOT NULL DEFAULT 0,
+  out_tok INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, provider)
+);
+
+-- v0.6: LINE webhook events already handled (LINE may redeliver)
+CREATE TABLE IF NOT EXISTS seen_events (
+  id TEXT PRIMARY KEY,
+  ts INTEGER NOT NULL
 );

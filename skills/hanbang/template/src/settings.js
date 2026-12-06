@@ -4,6 +4,8 @@
 
 import { CATALOG, CUSTOM_SLOTS, catalogFields, preferredModel } from "./ais.js";
 import { avatarSvg, ROLES, EXAMPLES } from "./avatars.js";
+import { activatePlatform, discordRegister } from "./platforms.js";
+import { decideApproval, ownerKey, randomKey } from "./core.js";
 
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
@@ -15,6 +17,20 @@ export const FIELDS = [
   ...catalogFields(),
   { k: "NOTION_TOKEN", kind: "secret", test: "notion" },
   { k: "GDRIVE_SA_JSON", kind: "secret", test: "drive", multiline: true },
+  // chat apps
+  { k: "DISCORD_APP_ID", kind: "plain", re: /^\d{5,25}$/ },
+  { k: "DISCORD_PUBLIC_KEY", kind: "plain", re: /^[0-9a-fA-F]{64}$/ },
+  { k: "DISCORD_BOT_TOKEN", kind: "secret", test: "discord" },
+  { k: "LINE_CHANNEL_SECRET", kind: "secret", test: "none" },
+  { k: "LINE_CHANNEL_TOKEN", kind: "secret", test: "line" },
+  { k: "LINE_LANG", kind: "plain", re: /^(ja|en|ko)$/ },
+  // spending guard
+  { k: "DAILY_AI_CALLS", kind: "plain", re: /^\d{1,5}$/, def: "150" },
+  { k: "MAX_AI_REPLIES_PER_HOUR", kind: "plain", re: /^\d{1,4}$/, def: "60" },
+  { k: "MAX_AIS_PER_ROUND", kind: "plain", re: /^([1-9]|1[0-2])$/, def: "4" },
+  { k: "ROUNDS_PER_USER_10MIN", kind: "plain", re: /^\d{1,3}$/, def: "8" },
+  { k: "LEADER", kind: "plain", re: /^(on|off)$/, def: "on" },
+  { k: "LINE_ALLOW_PUSH", kind: "plain", re: /^[01]$/, def: "0" },
 ];
 const FIELD = Object.fromEntries(FIELDS.map((f) => [f.k, f]));
 
@@ -103,8 +119,19 @@ export async function handleAdmin(req, env, url) {
     if (p === "/admin/save") return json(await save(env, body));
     if (p === "/admin/test") return json(await testField(env, body.k, body.v, body.base));
     if (p === "/admin/lang") {
-      await env.DB.prepare("UPDATE sessions SET lang = ? WHERE token_hash = ?").bind(body.lang === "en" ? "en" : "ko", await sha256(sess.token)).run();
+      await env.DB.prepare("UPDATE sessions SET lang = ? WHERE token_hash = ?").bind(["en", "ja", "ko"].includes(body.lang) ? body.lang : "en", await sha256(sess.token)).run();
       return json({ ok: true });
+    }
+    if (p === "/admin/platform") return json(await activatePlatform(await withConfig(env), body.pf, url.origin));
+    if (p === "/admin/approval") {
+      const d = await decideApproval(env, body.id, body.status === "approved" ? "approved" : "rejected", "owner (setup page)");
+      return json(d.error ? d : { ok: true, state: await state(env) });
+    }
+    if (p === "/admin/agent") return json(await createAgent(env, url.origin, body));
+    if (p === "/admin/agent_revoke") {
+      await env.DB.prepare("UPDATE agents SET revoked = 1 WHERE chat_id = ? AND name = ?").bind(String(body.chat_id || ""), String(body.name || "")).run();
+      await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES (?, 'owner', 'agent_revoke', ?, ?)").bind(String(body.chat_id || ""), String(body.name || ""), now()).run();
+      return json({ ok: true, state: await state(env) });
     }
     if (p === "/admin/logout") {
       await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(sess.token)).run();
@@ -122,10 +149,34 @@ async function state(env) {
     if (f.kind === "plain") fields[f.k] = { value: cfg[f.k] || "" };
     else fields[f.k] = saved[f.k] ? { set: true, from: "page", hint: saved[f.k] } : env[f.k] ? { set: true, from: "file", hint: f.k === "GDRIVE_SA_JSON" ? "service account" : mask(env[f.k]) } : { set: false };
   }
-  const groups = ((await env.DB.prepare("SELECT title, data_on FROM chats ORDER BY bound_at").all()).results || []);
-  const agents = ((await env.DB.prepare("SELECT name, role FROM agents WHERE revoked = 0 ORDER BY created_at").all()).results || []);
+  for (const f of FIELDS) if (f.def && !fields[f.k].value) fields[f.k].value = f.def;
+  const groups = ((await env.DB.prepare("SELECT chat_id, title, data_on FROM chats ORDER BY bound_at").all()).results || [])
+    .map((g) => ({ ...g, pf: g.chat_id.startsWith("dc:") ? "Discord" : g.chat_id.startsWith("ln:") ? "LINE" : "Telegram" }));
+  const agents = ((await env.DB.prepare("SELECT name, role, chat_id FROM agents WHERE revoked = 0 ORDER BY created_at").all()).results || []);
   const get = async (k) => { const r = await env.DB.prepare("SELECT v FROM settings WHERE k = ?").bind(k).first(); return r ? r.v : null; };
-  return { fields, groups, agents, bot: await get("bot_username"), owner: !!(await get("owner_id")) };
+  const day = new Date().toISOString().slice(0, 10);
+  const usage = ((await env.DB.prepare("SELECT provider, calls, in_tok, out_tok FROM usage WHERE day = ? ORDER BY calls DESC").bind(day).all()).results || []);
+  const week = await env.DB.prepare("SELECT COALESCE(SUM(calls),0) AS calls FROM usage WHERE day >= ?").bind(new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10)).first();
+  const approvals = ((await env.DB.prepare("SELECT a.id, a.agent, a.action, a.created_at, c.title FROM approvals a LEFT JOIN chats c ON c.chat_id = a.chat_id WHERE a.status = 'pending' AND a.created_at > ? ORDER BY a.id DESC LIMIT 20").bind(now() - 86400).all()).results || []);
+  const platforms = {
+    tg: { on: !!env.TG_TOKEN, bot: await get("bot_username"), owner: !!(await get(ownerKey("tg"))) },
+    dc: { on: !!(cfg.DISCORD_APP_ID && cfg.DISCORD_PUBLIC_KEY && cfg.DISCORD_BOT_TOKEN), owner: !!(await get(ownerKey("dc"))) },
+    ln: { on: !!(cfg.LINE_CHANNEL_SECRET && cfg.LINE_CHANNEL_TOKEN), owner: !!(await get(ownerKey("ln"))) },
+  };
+  return { fields, groups, agents, bot: await get("bot_username"), owner: !!(await get("owner_id")), platforms, usage, week: week ? week.calls : 0, approvals };
+}
+
+// Agent links can be made here for any connected group (Telegram, Discord or LINE). The link is shown once.
+async function createAgent(env, origin, body) {
+  const name = String(body.name || "").trim().slice(0, 20);
+  const role = body.role === "read" ? "read" : "write";
+  const chat = await env.DB.prepare("SELECT chat_id FROM chats WHERE chat_id = ?").bind(String(body.chat_id || "")).first();
+  if (!name || !/^[\p{L}\p{N} ._-]+$/u.test(name)) return { error: "bad_name" };
+  if (!chat) return { error: "no_group" };
+  const key = randomKey(32);
+  await env.DB.prepare("INSERT INTO agents (key_hash, name, chat_id, created_at, role) VALUES (?, ?, ?, ?, ?)").bind(await sha256(key), name, chat.chat_id, now(), role).run();
+  await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES (?, 'owner', 'agent_create', ?, ?)").bind(chat.chat_id, `${name} (${role})`, now()).run();
+  return { ok: true, link: `${origin}/a/${key}`, mcp: `${origin}/mcp`, key, state: await state(env) };
 }
 
 async function save(env, body) {
@@ -164,6 +215,8 @@ async function save(env, body) {
   }
   if (changed.length) {
     await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'owner', 'settings_save', ?, ?)").bind(changed.join(","), now()).run();
+    const cfg = await withConfig(env);
+    if (cfg.DISCORD_APP_ID && cfg.DISCORD_BOT_TOKEN && changed.some((k) => /API_KEY|^KEY_|^OFF_|^CUSTOM\d_NAME|^CUSTOM\d_KEY/.test(k))) await discordRegister(cfg).catch(() => {});
   }
   return { ok: true, changed, state: await state(env) };
 }
@@ -210,6 +263,15 @@ export async function testField(env, k, value, baseOverride) {
         return { ok: true, models: [], info: "key accepted; this service does not list models, type the model name" };
       }
     }
+    if (f.test === "discord") {
+      const d = await get("https://discord.com/api/v10/users/@me", { authorization: `Bot ${v}` });
+      return { ok: true, info: d.username || "OK" };
+    }
+    if (f.test === "line") {
+      const d = await get("https://api.line.me/v2/bot/info", { authorization: `Bearer ${v}` });
+      return { ok: true, info: `${d.displayName || ""} ${d.basicId || ""}`.trim() || "OK" };
+    }
+    if (f.test === "none") return { ok: true, info: "saved values are checked when you press Activate" };
     if (f.test === "telegram") {
       const d = await get(`https://api.telegram.org/bot${v}/getMe`, {});
       return { ok: true, info: `@${d.result.username}` };
@@ -240,7 +302,7 @@ const TXT = {
     title: "한방 설정", sub: "단계별로 따라 하면 단톡방에 AI 팀이 생겨요. 키는 내가 설치한 한방(내 클라우드)에만 암호화해 저장되고, 다시 화면에 보이지 않아요.",
     hero_tag: "하나의 단톡방, 여러 AI", hero_h: "따로 부르던 AI,<br>한 단톡방에서 만나요.", hero_p: "이름만 부르면 여러 AI가 차례로 답해요.<br>같은 부탁을 여러 앱에 다시 쓸 필요 없어요.",
     ex_btn: "예시 보기", ex_h: "이렇게 답해요", ex_note: "예시 화면이에요. 키를 넣으면 실제 AI가 답해요.", you: "나",
-    steps: ["시작", "AI 고르기", "그룹에 넣기", "AI별 봇", "내 자료", "앱 연결"],
+    steps: ["시작", "AI 고르기", "그룹에 넣기", "AI별 봇", "내 자료", "앱·승인"],
     next: "다음", prev: "이전", done: "완료", optional: "선택",
     s1_h: "준비됐어요", s1_bot: "텔레그램 봇", s1_owner: "주인 등록", s1_ok: "완료", s1_go: "AI 고르러 가기",
     s1_p: "이제 단톡방에서 일할 AI를 고르고, 각 AI의 API 키만 넣으면 돼요. 하나만 골라도 시작할 수 있어요.",
@@ -259,16 +321,27 @@ const TXT = {
     s4_steps: ["@BotFather → /newbot → 원하는 이름(예: Claude)", "받은 토큰을 아래에 넣고 저장", "그 봇도 단톡방에 추가", "사진을 바꾸려면 @BotFather → /setuserpic → 직접 고른 이미지"],
     s4_none: "먼저 2단계에서 AI를 골라 주세요.", png: "사진 받기", bot_token: "이 AI의 봇 토큰",
     s5_h: "내 자료를 참고하게", s5_p: "내 노션·구글 드라이브를 읽기 전용으로 연결해요. 내가 공유한 페이지·폴더만 보이고, 주인 질문에만 쓰여요. 단톡방에서 /data on 을 해야 켜져요.",
-    s6_h: "키 없이 붙는 앱", s6_p: "API 키가 없는 앱은 단톡방에서 /agent 이름 으로 만든 링크로 붙어요. 방을 확인할 때 답하고, 위험한 일은 승인 버튼을 거쳐요.",
+    s6_h: "앱·에이전트·승인", s6_p: "API 키가 없는 앱(피클, 클로드 코드, 코덱스 등)은 여기서 만든 링크로 붙어요. 방을 확인할 때 답하고, 위험한 일은 내 승인을 기다려요.",
     s6_agents: "연결된 앱·에이전트", finish: "다 됐어요! 단톡방으로 돌아가 AI들을 불러 보세요.", logout: "로그아웃", lang: "English",
     need_login: "로그인이 필요해요. 텔레그램에서 봇에게 1:1로 /settings 를 보내면 15분짜리 로그인 링크가 와요.",
     expired: "링크가 만료됐거나 이미 사용됐어요. 텔레그램에서 /settings 를 다시 보내 주세요.",
+    apps_h: "채팅 앱 연결", apps_p: "하나 이상 쓰면 돼요. 앱마다 1회용 코드로 주인을 연결해서 나만 관리할 수 있어요.",
+    f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
+    activate: "활성화", connected: "연결됨", not_linked: "설정됨, 주인 연결 전", not_set: "설정 안 됨", open: "열기",
+    dc_paste: "이 주소를 Developer Portal → General Information → Interactions Endpoint URL에 붙이고 Save Changes:", dc_invite: "그다음 봇을 서버에 추가:",
+    ln_done: "웹훅을 설정했어요:", claim_then: "이걸 보내서 주인으로 연결하세요(디스코드: 아무 채널, 라인: 봇과 1:1 대화):", owner_ok: "주인이 이미 연결돼 있어요. ✓",
+    s3_dc: "채널에서 /hanbang action:bind → /ask text:안녕 to:Everyone", s3_ln: "봇을 그룹에 초대 → /bind → \"클로드, 안녕\" 또는 \"다들 …\"",
+    apv_h: "승인 대기", apv_none: "기다리는 요청이 없어요.", approve: "✅ 승인", reject: "❌ 거절",
+    agent_new: "새 에이전트 링크", agent_group: "그룹", agent_name: "이름", agent_role: "권한", agent_create: "링크 만들기", agent_once: "지금 복사하세요. 한 번만 보여요. 그 AI에게만 주세요.", revoke: "막기", app_guides: "앱별 연결 방법",
+    guard_h: "🛡️ 과금 안전장치", guard_p: "한방은 스스로 AI를 부르지 않아요. 사람의 메시지만 호출을 시작해요. 아래 한도가 요금 폭주를 막아요.",
+    g_daily: "하루 AI 호출 수(전체)", g_hour: "그룹별 시간당 AI 답변 수", g_round: "한 번에 답하는 AI 수", g_user: "1인 10분당 호출 수", g_leader: "리더 모드(AI 3개 이상, 호출 +2)", g_push: "라인 유료 푸시 메시지",
+    on_l: "켜기", off_l: "끄기", usage_h: "오늘 AI 호출", week: "· 최근 7일:", calls: "회", tok: "토큰 입력/출력", usage_none: "오늘은 아직 AI 호출이 없어요.",
   },
   en: {
     title: "Hanbang setup", sub: "Follow the steps and your group gets an AI team. Keys are encrypted in your own cloud and never shown again.",
     hero_tag: "One group, many AIs", hero_h: "The AIs you used one by one,<br>now in one group chat.", hero_p: "Call them by name and they answer in turn.<br>No more pasting the same request into five apps.",
     ex_btn: "See example", ex_h: "How it answers", ex_note: "Example only. Add a key and the real AI answers.", you: "me",
-    steps: ["Start", "Pick AIs", "Add to group", "Bot per AI", "Your data", "Apps"],
+    steps: ["Start", "Pick AIs", "Add to group", "Bot per AI", "Your data", "Apps & approvals"],
     next: "Next", prev: "Back", done: "Done", optional: "optional",
     s1_h: "You're set up", s1_bot: "Telegram bot", s1_owner: "Owner", s1_ok: "done", s1_go: "Pick your AIs",
     s1_p: "Now pick the AIs for your group and paste each one's API key. One is enough to start.",
@@ -287,12 +360,75 @@ const TXT = {
     s4_steps: ["@BotFather → /newbot → any name (e.g. Claude)", "Paste the token below and save", "Add that bot to the group too", "To set a picture: @BotFather → /setuserpic → an image you choose"],
     s4_none: "Pick an AI in step 2 first.", png: "Download picture", bot_token: "This AI's bot token",
     s5_h: "Let them read your docs", s5_p: "Connect your own Notion and Google Drive, read only. Only pages and folders you share are visible, only for your questions, and only after /data on in the group.",
-    s6_h: "Apps without a key", s6_p: "Apps with no API key join through a link made with /agent name in the group. They answer when they check the room; risky actions need your approve button.",
+    s6_h: "Apps, agents and approvals", s6_p: "Apps with no API key (Pickle, Claude Code, Codex…) join through a link you make here. They answer when they check the room; risky actions wait for your approval.",
     s6_agents: "Connected apps and agents", finish: "All set! Go back to your group and call your AIs.", logout: "Sign out", lang: "한국어",
     need_login: "Please sign in: send /settings to the bot in a 1:1 chat and open the 15-minute link it sends.",
     expired: "This link expired or was already used. Send /settings to the bot again.",
+    apps_h: "Connect your chat app", apps_p: "Use one or more. Each needs its own owner link (a one-time code) so only you control it.",
+    f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "Channel secret", f_ltok: "Channel access token (long-lived)",
+    activate: "Activate", connected: "connected", not_linked: "set up, owner not linked yet", not_set: "not set up", open: "open",
+    dc_paste: "Paste this into Developer Portal → General Information → Interactions Endpoint URL → Save Changes:", dc_invite: "Then add the bot to your server:",
+    ln_done: "Webhook set for", claim_then: "Link yourself as owner by sending this (Discord: in any channel; LINE: in a 1:1 chat with the bot):", owner_ok: "Owner already linked. ✓",
+    s3_dc: "in the channel: /hanbang action:bind, then /ask text:hello to:Everyone", s3_ln: "invite the bot to the group, send /bind, then \"claude, hello\" or \"everyone, …\"",
+    apv_h: "Waiting for your approval", apv_none: "Nothing waiting.", approve: "✅ Approve", reject: "❌ Reject",
+    agent_new: "New agent link", agent_group: "Group", agent_name: "Name", agent_role: "Access", agent_create: "Create link", agent_once: "Copy it now. It is shown only once; give it only to that AI.", revoke: "Revoke", app_guides: "How each app joins",
+    guard_h: "🛡️ Spending guard", guard_p: "Hanbang never calls an AI on its own: only a person's message starts a round. These limits stop runaway costs.",
+    g_daily: "AI calls per day (all groups)", g_hour: "AI replies per group per hour", g_round: "AIs per round", g_user: "Rounds per person per 10 min", g_leader: "Leader mode (3+ AIs, +2 calls)", g_push: "LINE paid push messages",
+    on_l: "on", off_l: "off", usage_h: "AI calls today", week: "· last 7 days:", calls: "calls", tok: "tokens in/out", usage_none: "No AI calls yet today.",
+  },
+  ja: {
+    title: "Hanbang の設定", sub: "手順どおりに進めると、グループにAIチームができます。キーは自分のクラウドに暗号化して保存され、二度と表示されません。",
+    hero_tag: "ひとつのグループに、たくさんのAI", hero_h: "別々に呼んでいたAIが、<br>ひとつのグループに。", hero_p: "名前で呼ぶと、AIたちが順番に答えます。<br>同じ依頼をいくつものアプリに書き直す必要はありません。",
+    ex_btn: "例を見る", ex_h: "こんなふうに答えます", ex_note: "例の画面です。キーを入れると実際のAIが答えます。", you: "自分",
+    steps: ["スタート", "AIを選ぶ", "グループに追加", "AIごとのボット", "自分の資料", "アプリ・承認"],
+    next: "次へ", prev: "戻る", done: "完了", optional: "任意",
+    s1_h: "準備できました", s1_bot: "Telegram ボット", s1_owner: "オーナー", s1_ok: "完了", s1_go: "AIを選ぶ",
+    s1_p: "グループで働くAIを選び、それぞれのAPIキーを入れるだけです。1つでも始められます。",
+    s2_h: "一緒に働くAIを選ぶ", s2_p: "カードを押してキーを入れると、そのAIがすぐグループで答えます。多く選ぶほど「みんな、」で呼んだときの意見が増えます。",
+    cost_h: "💳 料金について — 必ずお読みください",
+    cost: ["AIの料金は Hanbang ではなく、各AI会社が使われたキーの持ち主に請求します。", "アプリのサブスク(Claude Pro、ChatGPT Plus、Gemini など)とAPI利用料は別です。サブスク中でも、ここから呼ぶとAPI料金がかかります。", "APIは使った分(会話と答えの長さ)だけ課金されます。「みんな、」で呼ぶとAIの数だけかかります。", "各社のコンソールで月の利用上限を必ず設定してください。Hanbang も下の安全装置で上限をかけます。", "「無料枠」のAIは無料の範囲ではお金がかかりませんが、会話がサービス改善に使われることがあります。"],
+    badge_paid: "使った分だけ課金", cost_card: "料金: この会社がキーの持ち主に使用量分を請求します。アプリのサブスクとは別です。",
+    badge_key: "キーを入れるとすぐ回答", badge_free: "無料枠", badge_web: "ウェブ検索", badge_on: "参加中", badge_off: "休止中",
+    custom_h: "自分のAIを追加", custom_p: "OpenAI互換APIなら何でも(OpenRouter、Groq、社内ゲートウェイなど)名前をつけて追加できます。",
+    name: "呼ぶ名前", base: "APIアドレス(https://…/v1)", model: "モデル", key: "APIキー", where: "キーの取得先", how: "手順",
+    test: "キーを確認", save: "保存", clear: "消去", pause: "一時休止", resume: "再開", saved: "保存しました", testing: "確認中…", ok: "OK", fail: "失敗",
+    adv: "詳細: APIアドレスを変更", set_page: "設定済み", set_file: "設定済み(設定ファイル)", close: "閉じる", models_n: "個のモデル",
+    s3_h: "グループに追加する", s3_list: "接続中のグループ", s3_none: "まだありません。下の手順のあと「再確認」を押してください。", s3_check: "再確認",
+    s3_steps: ["@BotFather → /setprivacy → 自分のボット → Disable(名前だけで反応するように)", "Telegram のグループにボットを追加(すでにいれば一度外して再追加)", "グループで /bind を送る", "「claude、こんにちは」や「みんな、自己紹介して」で確認"],
+    s4_h: "AIごとに別メンバーとして", s4_p: "AIごとにTelegramボットをもう1つ作ると、グループで別々のメンバーとして表示されます。名前と写真は自分で決めます。",
+    s4_steps: ["@BotFather → /newbot → 好きな名前(例: Claude)", "もらったトークンを下に入れて保存", "そのボットもグループに追加", "写真は @BotFather → /setuserpic で自分で選んだ画像を"],
+    s4_none: "先にステップ2でAIを選んでください。", png: "画像を保存", bot_token: "このAIのボットトークン",
+    s5_h: "自分の資料を参照させる", s5_p: "自分のNotionとGoogleドライブを読み取り専用でつなぎます。共有したページ・フォルダだけが見え、オーナーの質問にだけ使われ、グループで /data on のあとに有効になります。",
+    s6_h: "アプリ・エージェント・承認", s6_p: "APIキーのないアプリは、ここで作るリンクで参加します。部屋を確認したときに答え、危険な操作はあなたの承認が必要です。",
+    s6_agents: "接続中のアプリ・エージェント", finish: "完了です!グループに戻ってAIを呼んでみてください。", logout: "ログアウト", lang: "English",
+    need_login: "ログインが必要です。ボットとの1対1トークで /settings を送ると、15分有効のログインリンクが届きます。",
+    expired: "リンクの期限が切れたか、すでに使われています。/settings をもう一度送ってください。",
+    apps_h: "チャットアプリをつなぐ", apps_p: "1つ以上使えます。アプリごとに1回限りのコードでオーナーをつなぐので、管理できるのはあなただけです。",
+    f_app: "Application ID", f_pub: "Public Key", f_bot: "Bot Token", f_lsec: "チャネルシークレット", f_ltok: "チャネルアクセストークン(長期)",
+    activate: "有効にする", connected: "接続済み", not_linked: "設定済み・オーナー未接続", not_set: "未設定", open: "開く",
+    dc_paste: "これを Developer Portal → General Information → Interactions Endpoint URL に貼って Save Changes:", dc_invite: "次にボットをサーバーに追加:",
+    ln_done: "Webhook を設定しました:", claim_then: "これを送ってオーナーとして接続してください(Discord: どのチャンネルでも、LINE: ボットとの1対1トーク):", owner_ok: "オーナーは接続済みです。✓",
+    s3_dc: "チャンネルで /hanbang action:bind → /ask text:こんにちは to:Everyone", s3_ln: "ボットをグループに招待 → /bind → 「claude、こんにちは」や「みんな、…」",
+    apv_h: "承認待ち", apv_none: "待っているリクエストはありません。", approve: "✅ 承認", reject: "❌ 却下",
+    agent_new: "新しいエージェントリンク", agent_group: "グループ", agent_name: "名前", agent_role: "権限", agent_create: "リンクを作る", agent_once: "今コピーしてください。表示は一度だけです。そのAIだけに渡してください。", revoke: "無効にする", app_guides: "アプリごとの参加方法",
+    guard_h: "🛡️ 料金の安全装置", guard_p: "Hanbang が自分からAIを呼ぶことはありません。人のメッセージだけが呼び出しを始めます。下の上限で料金の暴走を防ぎます。",
+    g_daily: "1日のAI呼び出し数(全体)", g_hour: "グループごとの1時間のAI返信数", g_round: "1回に答えるAIの数", g_user: "1人あたり10分の呼び出し数", g_leader: "リーダーモード(AI3つ以上、呼び出し+2)", g_push: "LINE 有料プッシュメッセージ",
+    on_l: "オン", off_l: "オフ", usage_h: "今日のAI呼び出し", week: "· 直近7日:", calls: "回", tok: "トークン 入力/出力", usage_none: "今日はまだAI呼び出しがありません。",
   },
 };
+
+const APP_CARDS = {
+  tg: { en: ["Set up during install (TG_TOKEN in .ai-room.env).", "Owner link: /claim <code> in a 1:1 chat with the bot (the installer printed the code)."],
+        ko: ["설치할 때 설정돼요(.ai-room.env 의 TG_TOKEN).", "주인 연결: 봇과 1:1 대화에서 /claim <코드> (설치 화면에 나온 코드)."],
+        ja: ["インストール時に設定されます(.ai-room.env の TG_TOKEN)。", "オーナー接続: ボットとの1対1トークで /claim <コード>(インストール時に表示)。"] },
+  dc: { en: ["discord.com/developers/applications → New Application (name it e.g. Hanbang)", "General Information: copy Application ID and Public Key below", "Bot → Reset Token → copy the Bot Token below (no privileged intents needed)", "Save, then Activate: paste the Interactions Endpoint URL it shows into General Information → Save Changes", "Invite the bot with the link, run the claim command, then /hanbang action:bind in your channel"],
+        ko: ["discord.com/developers/applications → New Application (이름 예: Hanbang)", "General Information 에서 Application ID와 Public Key를 아래에 복사", "Bot → Reset Token → Bot Token을 아래에 복사(특별 권한 필요 없음)", "저장 → 활성화: 나온 Interactions Endpoint URL을 General Information에 붙이고 Save Changes", "링크로 봇 초대 → 주인 연결 명령 → 채널에서 /hanbang action:bind"],
+        ja: ["discord.com/developers/applications → New Application(名前は例えば Hanbang)", "General Information の Application ID と Public Key を下にコピー", "Bot → Reset Token → Bot Token を下にコピー(特別なインテントは不要)", "保存 → 有効にする: 表示された Interactions Endpoint URL を General Information に貼って Save Changes", "リンクでボットを招待 → オーナー接続コマンド → チャンネルで /hanbang action:bind"] },
+  ln: { en: ["developers.line.biz/console → create a Provider → Messaging API channel", "Basic settings: copy the Channel secret; Messaging API: issue a long-lived Channel access token", "Messaging API tab: allow the bot to join group chats; in LINE Official Account Manager turn off auto-reply and greeting messages", "Save, then Activate (Hanbang sets the webhook), and turn on Use webhook in the console", "Add the bot as a friend → claim in a 1:1 chat → invite it to a group → /bind. Answers use free replies only; paid push is off"],
+        ko: ["developers.line.biz/console → Provider 만들기 → Messaging API 채널", "Basic settings 의 Channel secret 복사, Messaging API 에서 장기 Channel access token 발급", "Messaging API 탭: 그룹 참여 허용, LINE Official Account Manager 에서 자동 응답·인사 메시지 끄기", "저장 → 활성화(웹훅 자동 설정) → 콘솔에서 Use webhook 켜기", "봇 친구 추가 → 1:1 대화에서 주인 연결 → 그룹 초대 → /bind. 답은 무료 답장만 써요(유료 푸시 꺼짐)"],
+        ja: ["developers.line.biz/console → プロバイダー作成 → Messaging API チャネル", "チャネル基本設定のチャネルシークレットをコピー、Messaging API 設定で長期のチャネルアクセストークンを発行", "Messaging API 設定: グループトーク参加を許可、LINE Official Account Manager で応答メッセージとあいさつメッセージをオフ", "保存 → 有効にする(Webhook を自動設定)→ コンソールで Webhook の利用をオン", "ボットを友だち追加 → 1対1トークでオーナー接続 → グループに招待 → /bind。返信は無料の応答メッセージだけを使います(有料プッシュはオフ)"] },
+};
+
 
 const DATA_CARDS = {
   NOTION_TOKEN: { label: "Notion", url: "https://www.notion.so/profile/integrations",
@@ -305,22 +441,23 @@ const DATA_CARDS = {
 
 function renderPage(sess, st) {
   const lang = sess.lang;
-  const t = TXT[lang] || TXT.ko;
+  const t = TXT[lang] || TXT.en;
   const ais = CATALOG.map((a) => ({
     id: a.id, label: a.label, maker: a.maker, kind: a.kind, keyField: a.keyField, modelField: a.modelField, base: a.base || "",
-    prefix: a.prefix || "", keyUrl: a.keyUrl || "", free: !!a.free, web: !!a.web, steps: a[lang] || a.ko,
-    nick: "", role: ROLES[a.id] ? ROLES[a.id][lang] : "",
-    ex: EXAMPLES[a.id] ? { q: EXAMPLES[a.id].q[lang], a: EXAMPLES[a.id].a[lang] } : null,
+    prefix: a.prefix || "", keyUrl: a.keyUrl || "", free: !!a.free, web: !!a.web, steps: a[lang] || a.en,
+    nick: "", role: ROLES[a.id] ? ROLES[a.id][lang] || ROLES[a.id].en : "",
+    ex: EXAMPLES[a.id] ? { q: EXAMPLES[a.id].q[lang] || EXAMPLES[a.id].q.en, a: EXAMPLES[a.id].a[lang] || EXAMPLES[a.id].a.en } : null,
     svg: avatarSvg(a.kind === "app" ? "app" : a.id, 64, a.label),
   }));
   const data = {
     t, lang, csrf: sess.csrf, st, ais, customSlots: CUSTOM_SLOTS, customSvg: avatarSvg("custom", 64),
     heroSvg: ["claude", "gemini", "gpt", "solar"].map((id) => avatarSvg(id, 72)),
-    dataCards: Object.fromEntries(Object.entries(DATA_CARDS).map(([k, v]) => [k, { label: v.label, url: v.url, steps: v[lang] || v.ko }])),
+    dataCards: Object.fromEntries(Object.entries(DATA_CARDS).map(([k, v]) => [k, { label: v.label, url: v.url, steps: v[lang] || v.en }])),
+    appCards: Object.fromEntries(Object.entries(APP_CARDS).map(([k, v]) => [k, { ...v, steps: v[lang] || v.en }])),
   };
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${t.title}</title><style>${CSS}</style></head><body>
-<header><div class="brand">${lang === "en" ? "Hanbang" : `한방 <span class=mut style="font-weight:500">Hanbang</span>`}</div><div class="hb"><button id="lg" class="ghost">${t.lang}</button><button id="lo" class="ghost">${t.logout}</button></div></header>
+<header><div class="brand">${lang === "ko" ? `한방 <span class=mut style="font-weight:500">Hanbang</span>` : "Hanbang"}</div><div class="hb"><select id="lg" aria-label="Language"><option value="en"${lang === "en" ? " selected" : ""}>English</option><option value="ja"${lang === "ja" ? " selected" : ""}>日本語</option><option value="ko"${lang === "ko" ? " selected" : ""}>한국어</option></select><button id="lo" class="ghost">${t.logout}</button></div></header>
 <main><div id="intro"><h1>${t.title}</h1><p class="sub">${t.sub}</p></div><ol id="stepper"></ol><section id="panel"></section>
 <nav class="nav"><button id="prev" class="ghost">${t.prev}</button><button id="next" class="pri">${t.next}</button></nav></main>
 <div id="sheet" class="sheet" hidden><div class="sheet-in" id="sheet-in"></div></div>
@@ -363,7 +500,12 @@ a{color:var(--acc)}.check{display:flex;gap:10px;align-items:center;padding:10px 
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:flex-end;justify-content:center;z-index:9}.sheet[hidden]{display:none}
 .sheet-in{background:var(--card);width:100%;max-width:620px;max-height:90vh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 18px 26px}
 .hero{display:flex;gap:14px;align-items:center}.hero svg{border-radius:18px}.box{border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}
-details summary{cursor:pointer;color:var(--mut);font-size:13px;margin-top:10px}code{font-size:12.5px;background:var(--bg);padding:1px 5px;border-radius:6px;word-break:break-all}
+details summary{cursor:pointer;color:var(--mut);font-size:13px;margin-top:10px}
+select{font:inherit;font-size:14px;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+.guard{border:1px solid #cfe3d6;background:#f2faf5;border-radius:14px;padding:12px;margin-top:14px}@media(prefers-color-scheme:dark){.guard{background:#1c2a22;border-color:#2f4a3a}}
+.gg{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 12px}.ut{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}.ut td{padding:4px 2px;border-bottom:1px solid var(--line)}
+.pf{border:1px solid var(--line);border-radius:14px;padding:12px;margin-top:10px}.pf h3{margin:0 0 4px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.once{background:var(--bg);border:1px dashed var(--acc);border-radius:10px;padding:10px;margin-top:8px;font:12.5px ui-monospace,monospace;word-break:break-all}code{font-size:12.5px;background:var(--bg);padding:1px 5px;border-radius:6px;word-break:break-all}
 `;
 
 // Client script: builds the wizard from D. All user-provided text goes through esc() or textContent.
@@ -374,23 +516,44 @@ async function api(p,b){const r=await fetch(p,{method:"POST",headers:{"content-t
 const F=k=>S.fields[k]||{};const on=a=>a.kind!=="app"&&F(a.keyField).set&&F("OFF_"+a.id.toUpperCase()).value!=="1";
 const customOn=i=>F("CUSTOM"+i+"_KEY").set&&F("CUSTOM"+i+"_NAME").value&&F("OFF_CUSTOM"+i).value!=="1";
 const anyAI=()=>D.ais.some(on)||[...Array(D.customSlots)].some((_,i)=>customOn(i+1));
-const done=[()=>true,anyAI,()=>S.groups.length>0,()=>D.ais.some(a=>on(a)&&F("TG_TOKEN_"+a.id.toUpperCase()).set),()=>F("NOTION_TOKEN").set||F("GDRIVE_SA_JSON").set,()=>S.agents.length>0];
+const done=[()=>S.platforms.tg.owner||S.platforms.dc.owner||S.platforms.ln.owner,anyAI,()=>S.groups.length>0,()=>D.ais.some(a=>on(a)&&F("TG_TOKEN_"+a.id.toUpperCase()).set),()=>F("NOTION_TOKEN").set||F("GDRIVE_SA_JSON").set,()=>S.agents.length>0];
 function stepper(){$("#stepper").innerHTML=T.steps.map((s,i)=>'<li class="'+(i===step?"on ":"")+(done[i]()&&i!==step?"ok":"")+'" data-i="'+i+'">'+(i+1)+". "+esc(s)+"</li>").join("");
 for(const li of document.querySelectorAll("#stepper li"))li.onclick=()=>go(+li.dataset.i);
 $("#prev").style.visibility=step?"visible":"hidden";$("#next").textContent=step===T.steps.length-1?T.done:T.next}
 function go(i){step=Math.max(0,Math.min(T.steps.length-1,i));$("#intro").hidden=step>0;stepper();render();scrollTo(0,0)}
 $("#prev").onclick=()=>go(step-1);$("#next").onclick=()=>{if(step===T.steps.length-1){$("#panel").innerHTML="<h2>🎉 "+esc(T.finish)+"</h2>";return}go(step+1)};
-$("#lo").onclick=async()=>{await api("/admin/logout");location.reload()};$("#lg").onclick=async()=>{await api("/admin/lang",{lang:D.lang==="en"?"ko":"en"});location.reload()};
+$("#lo").onclick=async()=>{await api("/admin/logout");location.reload()};$("#lg").onchange=async e=>{await api("/admin/lang",{lang:e.target.value});location.reload()};
 const badge=a=>a.kind==="app"?'<span class="tag">'+esc(a.steps[a.steps.length-1])+"</span>":(on(a)?'<span class="tag ok">✓ '+T.badge_on+"</span>":F(a.keyField).set?'<span class="tag">'+T.badge_off+"</span>":'<span class="tag">'+T.badge_key+"</span>")+(a.free?'<span class="tag">'+T.badge_free+"</span>":'<span class="tag pay">'+T.badge_paid+"</span>")+(a.web?'<span class="tag">'+T.badge_web+"</span>":"");
 function card(a){return '<button class="ai'+(on(a)?" sel":"")+'" data-id="'+a.id+'">'+a.svg+"<div><b>"+esc(a.label)+'</b><span class="nick">'+esc(a.maker)+'</span><div class="role">'+esc(a.role)+"</div>"+badge(a)+(a.ex?'<span class="tag ex">▶ '+T.ex_btn+"</span>":"")+"</div></button>"}
 function render(){const P=$("#panel");
-if(step===0){P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.s1_h+"</h2>"+'<div class="check"><span class="dot">✓</span><div>'+T.s1_bot+" <b>@"+esc(S.bot||"")+'</b></div></div><div class="check"><span class="dot">✓</span><div>'+T.s1_owner+" · "+T.s1_ok+"</div></div><p style=margin-top:12px>"+T.s1_p+'</p><button class="pri" id="g2">'+T.s1_go+"</button>";$("#g2").onclick=()=>go(1)}
-if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details><div class="grid">'+D.ais.filter(a=>a.kind!=="app").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>";
-for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom)}
-if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
+if(step===0){const PFS=S.platforms;P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.apps_h+'</h2><p class="mut">'+T.apps_p+"</p>"+
+pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[])+
+pfCard("dc","Discord",PFS.dc,"",[["DISCORD_APP_ID",T.f_app,"plain"],["DISCORD_PUBLIC_KEY",T.f_pub,"plain"],["DISCORD_BOT_TOKEN",T.f_bot,"secret"]])+
+pfCard("ln","LINE",PFS.ln,"",[["LINE_CHANNEL_SECRET",T.f_lsec,"secret"],["LINE_CHANNEL_TOKEN",T.f_ltok,"secret"]])+
+'<div class="row" style="margin-top:14px"><button class="pri" id="g2">'+T.s1_go+"</button></div>";$("#g2").onclick=()=>go(1);wire(P);
+for(const b of P.querySelectorAll("[data-act]"))b.onclick=async()=>{const pf=b.dataset.act,o=$("#act-"+pf);o.innerHTML=T.testing;const r=await api("/admin/platform",{pf});if(!r.ok){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
+o.innerHTML=(r.interactions_url?"<p>"+T.dc_paste+'</p><div class="once">'+esc(r.interactions_url)+"</div><p style=margin-top:8px>"+T.dc_invite+' <a target="_blank" rel="noopener" href="'+esc(r.invite_url)+'">'+T.open+" ↗</a></p>":"")+(r.webhook_url?"<p>"+T.ln_done+(r.bot?" <b>"+esc(r.bot)+"</b>":"")+"</p>":"")+(r.claim?"<p>"+T.claim_then+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")}}
+if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details><div class="grid">'+D.ais.filter(a=>a.kind!=="app").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>"+guardBox();
+for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom);wire(P)}
+if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><p><b>Telegram</b></p><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+'</ol><p><b>Discord</b> · '+esc(T.s3_dc)+'</p><p><b>LINE</b> · '+esc(T.s3_ln)+"</p><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+' <span class="tag">'+esc(g.pf)+"</span>"+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
 if(step===3){const act=D.ais.filter(on);P.innerHTML="<h2>"+T.s4_h+'</h2><p class="mut">'+T.s4_p+'</p><ol class="steps">'+T.s4_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(act.length?act.map(a=>{const k="TG_TOKEN_"+a.id.toUpperCase(),f=F(k);return '<div class="box"><div class="hero">'+a.svg+"<div><b>"+esc(a.label)+"</b> · "+esc(a.maker)+"<br>"+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'</div></div><label>'+T.bot_token+'<input type="password" id="v-'+k+'" placeholder="123456:AA…" autocomplete="off"></label><div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+'</button><span class="r" id="r-'+k+'"></span></div></div>'}).join(""):'<p class="mut">'+T.s4_none+"</p>");wire(P)}
 if(step===4){P.innerHTML="<h2>"+T.s5_h+'</h2><p class="mut">'+T.s5_p+"</p>"+Object.entries(D.dataCards).map(([k,c])=>{const f=F(k);return '<div class="box"><b>'+esc(c.label)+"</b> "+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'<br><a href="'+c.url+'" target="_blank" rel="noopener">'+T.where+' ↗</a><ol class="steps">'+c.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(k==="GDRIVE_SA_JSON"?'<textarea id="v-'+k+'" rows="4" placeholder="{ &quot;type&quot;: &quot;service_account&quot;, … }"></textarea>':'<input type="password" id="v-'+k+'" placeholder="ntn_…" autocomplete="off">')+'<div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+"</button>"+(f.from==="page"?'<button data-c="'+k+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+k+'"></span></div></div>'}).join("");wire(P)}
-if(step===5){P.innerHTML="<h2>"+T.s6_h+'</h2><p class="mut">'+T.s6_p+'</p><div class="grid">'+D.ais.filter(a=>a.kind==="app").map(a=>'<div class="ai" style="cursor:default">'+a.svg+"<div><b>"+esc(a.label)+'</b><ol class="steps" style="margin:4px 0 0">'+a.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol></div></div>").join("")+"</div><h3>"+T.s6_agents+"</h3>"+(S.agents.length?S.agents.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.name)+' <span class="tag">'+esc(g.role)+"</span></div></div>").join(""):'<p class="mut">—</p>')}}
+if(step===5){P.innerHTML="<h2>"+T.s6_h+'</h2><p class="mut">'+T.s6_p+"</p>"+
+"<h3>"+T.apv_h+"</h3>"+(S.approvals.length?S.approvals.map(a=>'<div class="box"><b>#'+a.id+" · "+esc(a.agent)+'</b> <span class="mut">'+esc(a.title||"")+"</span><p>"+esc(a.action)+'</p><div class="row"><button class="pri" data-apv="'+a.id+'" data-st="approved">'+T.approve+'</button><button data-apv="'+a.id+'" data-st="rejected">'+T.reject+"</button></div></div>").join(""):'<p class="mut">'+T.apv_none+"</p>")+
+"<h3>"+T.agent_new+"</h3>"+(S.groups.length?'<div class="box"><label>'+T.agent_group+'<select id="ag-chat">'+S.groups.map(g=>'<option value="'+esc(g.chat_id)+'">'+esc((g.title||"group")+" · "+g.pf)+"</option>").join("")+"</select></label><label>"+T.agent_name+'<input id="ag-name" placeholder="Pickle"></label><label>'+T.agent_role+'<select id="ag-role"><option value="write">read + write</option><option value="read">read only</option></select></label><div class="row"><button class="pri" id="ag-go">'+T.agent_create+'</button></div><div id="ag-out"></div></div>':'<p class="mut">'+T.s3_none+"</p>")+
+"<h3>"+T.s6_agents+"</h3>"+(S.agents.length?S.agents.map(g=>'<div class="check"><span class="dot">✓</span><div style="flex:1">'+esc(g.name)+' <span class="tag">'+esc(g.role)+'</span></div><button data-rv="'+esc(g.name)+'" data-rc="'+esc(g.chat_id)+'">'+T.revoke+"</button></div>").join(""):'<p class="mut">—</p>')+
+'<h3>'+T.app_guides+'</h3><div class="grid">'+D.ais.filter(a=>a.kind==="app").map(a=>'<div class="ai" style="cursor:default">'+a.svg+"<div><b>"+esc(a.label)+'</b><ol class="steps" style="margin:4px 0 0">'+a.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol></div></div>").join("")+"</div>";
+for(const b of P.querySelectorAll("[data-apv]"))b.onclick=async()=>{const r=await api("/admin/approval",{id:+b.dataset.apv,status:b.dataset.st});if(r.state)S=r.state;render()};
+for(const b of P.querySelectorAll("[data-rv]"))b.onclick=async()=>{const r=await api("/admin/agent_revoke",{name:b.dataset.rv,chat_id:b.dataset.rc});if(r.state)S=r.state;render()};
+const ag=$("#ag-go");if(ag)ag.onclick=async()=>{const r=await api("/admin/agent",{chat_id:$("#ag-chat").value,name:$("#ag-name").value,role:$("#ag-role").value});const o=$("#ag-out");if(r.error){o.innerHTML='<span class="r bad">'+esc(T.fail+": "+r.error)+"</span>";return}
+S=r.state;o.innerHTML="<p>"+T.agent_once+'</p><div class="once">'+esc(r.link)+'</div><p class="mut" style="margin-top:6px">MCP: '+esc(r.mcp)+" · Authorization: Bearer "+esc(r.key)+"</p>"}}}
+function pfCard(pf,name,st,extra,fields){const c=D.appCards[pf];const badge=st.owner?'<span class="tag ok">✓ '+T.connected+"</span>":st.on?'<span class="tag">'+T.not_linked+"</span>":'<span class="tag">'+T.not_set+"</span>";
+return '<div class="pf"><h3><span>'+name+" "+(extra?'<span class="mut" style="font-weight:400">'+extra+"</span>":"")+"</span>"+badge+'</h3><details'+(st.owner?"":" open")+'><summary>'+T.how+'</summary><ol class="steps">'+c.steps.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ol></details>"+
+fields.map(([k,l,kind])=>'<label>'+esc(l)+(F(k).set?' <span class="tag ok">✓ '+esc(F(k).hint||"")+"</span>":"")+'<input id="v-'+k+'" '+(kind==="secret"?'type="password" autocomplete="off"':'value="'+esc(F(k).value||"")+'"')+"></label>").join("")+
+(fields.length?'<div class="row"><button data-s="'+fields[0][0]+'" data-also="'+fields.slice(1).map(f=>f[0]).join(",")+'">'+T.save+'</button><button class="pri" data-act="'+pf+'">'+T.activate+'</button><span class="r" id="r-'+fields[0][0]+'"></span></div><div id="act-'+pf+'"></div>':"")+"</div>"}
+function guardBox(){const g=k=>F(k).value;const inp=(k,l)=>'<label>'+esc(l)+'<input id="v-'+k+'" inputmode="numeric" value="'+esc(g(k))+'"></label>';const sel=(k,l,opts)=>'<label>'+esc(l)+'<select id="v-'+k+'">'+opts.map(([v,t])=>'<option value="'+v+'"'+(g(k)===v?" selected":"")+">"+esc(t)+"</option>").join("")+"</select></label>";
+return '<div class="guard"><b>'+T.guard_h+'</b><p class="mut" style="margin:4px 0 6px">'+T.guard_p+'</p><div class="gg">'+inp("DAILY_AI_CALLS",T.g_daily)+inp("MAX_AI_REPLIES_PER_HOUR",T.g_hour)+inp("MAX_AIS_PER_ROUND",T.g_round)+inp("ROUNDS_PER_USER_10MIN",T.g_user)+sel("LEADER",T.g_leader,[["on",T.on_l],["off",T.off_l]])+sel("LINE_ALLOW_PUSH",T.g_push,[["0",T.off_l],["1",T.on_l]])+'</div><div class="row"><button class="pri" data-s="DAILY_AI_CALLS" data-also="MAX_AI_REPLIES_PER_HOUR,MAX_AIS_PER_ROUND,ROUNDS_PER_USER_10MIN,LEADER,LINE_ALLOW_PUSH">'+T.save+'</button><span class="r" id="r-DAILY_AI_CALLS"></span></div>'+
+"<p style=margin-top:10px><b>"+T.usage_h+"</b> "+T.week+" "+S.week+"</p>"+(S.usage.length?'<table class="ut">'+S.usage.map(u=>"<tr><td>"+esc((D.ais.find(a=>a.id===u.provider)||{label:F("CUSTOM"+u.provider.slice(-1)+"_NAME").value||u.provider}).label)+"</td><td>"+u.calls+" "+T.calls+"</td><td>"+u.in_tok+" / "+u.out_tok+" "+T.tok+"</td></tr>").join("")+"</table>":'<p class="mut">'+T.usage_none+"</p>")+"</div>"}
 function sheet(h){$("#sheet-in").innerHTML=h+'<div class="row" style="justify-content:flex-end"><button id="cl">'+T.close+"</button></div>";$("#sheet").hidden=false;$("#cl").onclick=closeSheet;wire($("#sheet-in"))}
 function closeSheet(){$("#sheet").hidden=true;render();stepper()}
 $("#sheet").onclick=e=>{if(e.target.id==="sheet")closeSheet()};
@@ -429,6 +592,6 @@ const SEC = {
 };
 function html(body, status = 200) { return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC } }); }
 function notice(key, status) {
-  return html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>한방 Hanbang</title><body style="font:16px/1.6 system-ui;max-width:560px;margin:48px auto;padding:0 18px">${avatarSvg("app", 72)}<p>${TXT.ko[key]}</p><p style="color:#888">${TXT.en[key]}</p></body>`, status);
+  return html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>한방 Hanbang</title><body style="font:16px/1.6 system-ui;max-width:560px;margin:48px auto;padding:0 18px">${avatarSvg("app", 72)}<p>${TXT.en[key]}</p><p style="color:#888">${TXT.ja[key]}</p><p style="color:#888">${TXT.ko[key]}</p></body>`, status);
 }
 function json(o, status = 200) { return new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } }); }

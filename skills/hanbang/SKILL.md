@@ -77,10 +77,22 @@ Owner in the group: `/agent 이름` (read + write) or `/agent 이름 read` (read
 
 ## Tell the user up front
 
+- Install works without Telegram: the installer prints a one-time setup page link; Discord or LINE are connected there.
 - Structure: Hanbang ships only the installer. The user runs their own room with their own keys on their own Cloudflare; the room owner decides members, AIs and data; each AI company bills the account that owns the key; keys live only (encrypted) in the user's own install and never go into chat messages.
 
 - Cost: Cloudflare free plan covers normal use. AI calls are billed by each AI company to the key owner, pay as you go, and **separately from app subscriptions** (Claude Pro, ChatGPT Plus, Gemini plans do not cover API use). "다들" costs one call per AI. Suggest a monthly limit in each provider console.
 - Privacy: messages stay in their own D1 database for `KEEP_DAYS` and go to the AI providers they enabled; with `/data on`, matching Notion/Drive text goes to those providers too. Group members should know.
+
+## Chat apps
+
+- **Telegram** (optional, set at install with `TG_TOKEN`): natural chat, "claude, …", replies, approval buttons, a bot per AI.
+- **Discord** (setup page → Start → Discord): slash commands, because a Worker cannot hold Discord's live connection. `/ask text:… to:<AI or Everyone>` and `/hanbang action:<bind|settings|log|data_on|claim|…>`. The user pastes the Interactions Endpoint URL the page shows into the Developer Portal. AI answers never ping anyone (mentions disabled).
+- **LINE** (setup page → Start → LINE): natural chat in groups, Japanese by default. Answers go out as ONE free reply (LINE's reply token lasts about a minute), so a LINE round has at most 2 AIs and no leader. Paid push messages are off by default (`LINE_ALLOW_PUSH`); approvals then appear on the setup page.
+- Each app has its own owner link (one-time claim code from the setup page or installer).
+
+## Spending guard (tell users)
+
+Nothing in Hanbang calls an AI on its own: only a person's message in a connected group starts a round (no timers; agents' posts never trigger AIs). Limits, editable on the setup page: AI calls per day (default 150), AI replies per group per hour (60), AIs per round (4; LINE 2), rounds per person per 10 minutes (8), answer length (800 tokens), transcript sent per call (≈12k characters). Leader mode (3+ AIs) adds 2 calls per round and can be turned off. The page shows today's calls and tokens per AI. Each AI company still bills the key owner; suggest a monthly limit in each provider console too.
 
 ## Calling rules (tell users)
 

@@ -3,7 +3,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, createVerify } from "node:crypto";
+import { generateKeyPairSync, createVerify, sign as edSign, createHmac } from "node:crypto";
 
 const root = process.argv[2] || new URL("..", import.meta.url).pathname.replace(/\/$/, "");
 const mod = await import(root + "/template/src/worker.js");
@@ -35,7 +35,7 @@ const D1 = {
   },
 };
 
-const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = [];
+const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = [];
 let tgMsgId = 1000; let failBotToken = null;
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
 globalThis.fetch = async (u, opt = {}) => {
@@ -62,6 +62,18 @@ globalThis.fetch = async (u, opt = {}) => {
     if (u.includes("/export")) return new Response("드라이브 예산안: 300만원");
     return ok({ files: [{ id: "f1", name: "예산안", mimeType: "application/vnd.google-apps.document", webViewLink: "https://docs.google.com/d/f1" }, { id: "f2", name: "사진.png", mimeType: "image/png" }] });
   }
+  if (u.startsWith("https://discord.com/api/v10/")) {
+    discordCalls.push([opt.method || "GET", u.replace("https://discord.com/api/v10", ""), body, opt.headers]);
+    if (u.endsWith("/users/@me")) return ok({ username: "hanbang-bot" });
+    if (u.includes("/messages")) return ok({ id: String(++tgMsgId) });
+    return ok({});
+  }
+  if (u.startsWith("https://api.line.me/")) {
+    lineCalls.push([opt.method || "GET", u.replace("https://api.line.me/v2/bot", ""), body]);
+    if (u.includes("/member/") || u.includes("/profile/")) return ok({ displayName: "Yuki" });
+    if (u.endsWith("/info")) return ok({ displayName: "Hanbang", basicId: "@123abc" });
+    return ok({});
+  }
   if (u.startsWith("https://api.telegram.org/")) {
     const m = u.split("/").pop();
     const tok = u.split("/bot")[1].split("/")[0];
@@ -87,7 +99,7 @@ globalThis.fetch = async (u, opt = {}) => {
 const env = {
   DB: D1, TG_TOKEN: "t", TG_WEBHOOK_SECRET: "hooksecret", ADMIN_KEY: "adminkey123",
   ANTHROPIC_API_KEY: "a", GEMINI_API_KEY: "g", CLAUDE_MODEL: "c", GEMINI_MODEL: "gm", OPENAI_MODEL: "o",
-  CONTEXT_N: "30", MAX_AI_REPLIES_PER_HOUR: "60",
+  CONTEXT_N: "30", MAX_AI_REPLIES_PER_HOUR: "60", ROUNDS_PER_USER_10MIN: "100000", DAILY_AI_CALLS: "100000", MAX_AIS_PER_ROUND: "10",
 };
 const O = "https://ai-room.test.workers.dev";
 async function call(path, init = {}) {
@@ -399,6 +411,16 @@ await t("clearing a page key removes it; /health lists AIs; logout ends session"
   await adm("/admin/logout"); assert.equal((await call("/admin", { headers: { cookie } })).status, 401);
 });
 
+// a fresh admin session for later tests
+let cookie2, csrf2;
+{
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
+  const lr = await call(new URL(r.settings_link).pathname + new URL(r.settings_link).search);
+  cookie2 = lr.headers.get("set-cookie").split(";")[0];
+  csrf2 = (await (await call("/admin", { headers: { cookie: cookie2 } })).text()).match(/"csrf":"([0-9a-f]+)"/)[1];
+}
+const adm2 = (path, b) => call(path, { method: "POST", headers: { origin: O, "content-type": "application/json", cookie: cookie2, "x-csrf": csrf2 }, body: JSON.stringify(b || {}) });
+
 // ---- v0.5 beta-test fixes ----
 await t("normal chat never calls AIs (no surprise bills)", async () => {
   aiCalls.length = 0;
@@ -434,7 +456,7 @@ await t("AI markdown sent as Telegram HTML; plain-text fallback if rejected", as
 });
 await t("'everyone' round runs one AI per invocation via SELF, in order", async () => {
   const invocations = [];
-  env.SELF = { fetch: async (u, init) => { invocations.push(JSON.parse(init.body).ids); return call(new URL(u).pathname, init); } };
+  env.SELF = { fetch: async (u, init) => { invocations.push(JSON.parse(init.body).steps.map((x) => x.id)); return call(new URL(u).pathname, init); } };
   aiCalls.length = 0; await upd(GROUP2, OTHER, "everyone, one word each", "group", uid++, "en");
   assert.deepEqual(aiCalls.map((x) => x[0]), ["claude", "gemini"]);
   assert.deepEqual(invocations, [["claude", "gemini"], ["gemini"]], "each step is its own invocation");
@@ -448,6 +470,229 @@ await t("/feedback: saved to log, prefilled issue link, usage hint", async () =>
   assert.match(last(), /issues\/new\?labels=feedback&title=%5Bfeedback%5D%20answers%20are%20too%20long/);
   const row = db.prepare("SELECT action, detail FROM audit WHERE action = 'feedback' ORDER BY id DESC LIMIT 1").get();
   assert.equal(row.detail, "answers are too long");
+});
+
+// ---- v0.6: spending guards ----
+await t("guard: daily AI call limit stops rounds and tells the group once", async () => {
+  env.DAILY_AI_CALLS = "1"; aiCalls.length = 0;
+  await upd(GROUP2, OTHER, "claude, one", "group", uid++, "en");
+  await upd(GROUP2, OTHER, "claude, two", "group", uid++, "en");
+  await upd(GROUP2, OTHER, "claude, three", "group", uid++, "en");
+  assert.ok(aiCalls.length <= 1, "at most one more call today");
+  assert.equal(sent.filter((x) => /AI call limit/.test(x.text)).length, 1, "notice only once");
+  env.DAILY_AI_CALLS = "100000";
+});
+await t("guard: usage is recorded per AI with tokens", async () => {
+  const f = globalThis.fetch;
+  globalThis.fetch = async (u, o) => u.startsWith("https://api.anthropic.com/v1/messages") ? new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }], usage: { input_tokens: 120, output_tokens: 7 } })) : f(u, o);
+  const before = db.prepare("SELECT COALESCE(SUM(in_tok),0) AS t FROM usage WHERE provider = 'claude'").get().t;
+  await upd(GROUP2, OTHER, "claude, count me", "group", uid++, "en");
+  assert.equal(db.prepare("SELECT COALESCE(SUM(in_tok),0) AS t FROM usage WHERE provider = 'claude'").get().t - before, 120);
+  globalThis.fetch = f;
+});
+await t("guard: one person calling too often is paused", async () => {
+  env.ROUNDS_PER_USER_10MIN = "2"; aiCalls.length = 0;
+  for (let i = 0; i < 4; i++) await upd(GROUP2, 4242, `claude, spam ${i}`, "group", uid++, "en");
+  assert.equal(aiCalls.length, 2); assert.match(last(), /very often/);
+  env.ROUNDS_PER_USER_10MIN = "100000";
+});
+await t("guard: AIs per round capped, transcript capped", async () => {
+  env.MAX_AIS_PER_ROUND = "1"; aiCalls.length = 0;
+  db.prepare("INSERT INTO messages (chat_id, who, text, source, ts) VALUES (?, 'x', ?, 'tg', ?)").run(String(GROUP2), "y".repeat(20000), Math.floor(Date.now() / 1000));
+  await upd(GROUP2, OTHER, "everyone, short answers", "group", uid++, "en");
+  assert.equal(aiCalls.length, 1); assert.ok(sent.some((x) => /Only 1 AIs answer per round/.test(x.text)));
+  assert.ok(aiCalls[0][1].messages[0].content.length < 14000, "transcript capped");
+  assert.ok(aiCalls[0][1].max_tokens <= 800, "answer length capped");
+  env.MAX_AIS_PER_ROUND = "10";
+});
+await t("leader mode: plan → parts → conclusion with 3+ AIs", async () => {
+  env.OPENAI_API_KEY = "o"; aiCalls.length = 0;
+  await upd(GROUP2, OTHER, "everyone, plan a launch", "group", uid++, "en");
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["claude", "gemini", "gpt", "claude"]);
+  assert.match(aiCalls[0][1].system, /You lead this round\. Split/); assert.match(aiCalls[0][1].system, /Gemini, GPT/);
+  assert.match(aiCalls[1][1].systemInstruction.parts[0].text, /Answer only the part assigned/);
+  assert.match(aiCalls[3][1].system, /Combine the answers/);
+  assert.ok(sent.some((x) => /🤖 Claude · plan/.test(x.text)) && sent.some((x) => /🤖 Claude · conclusion/.test(x.text)));
+  env.LEADER = "off"; aiCalls.length = 0;
+  await upd(GROUP2, OTHER, "everyone, again", "group", uid++, "en");
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["claude", "gemini", "gpt"]);
+  delete env.LEADER; delete env.OPENAI_API_KEY;
+});
+await t("nothing calls an AI without a person: agents, scheduled jobs, setup", async () => {
+  aiCalls.length = 0;
+  await worker.scheduled({}, env);
+  await call("/setup", { headers: { "x-admin-key": "adminkey123" } });
+  assert.equal(aiCalls.length, 0);
+});
+
+// ---- v0.6: Discord ----
+const { privateKey: dPriv, publicKey: dPub } = generateKeyPairSync("ed25519");
+const dPubHex = dPub.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+env.DISCORD_PUBLIC_KEY = dPubHex; env.DISCORD_APP_ID = "123456789"; env.DISCORD_BOT_TOKEN = "dtok";
+const dsend = (obj, opts = {}) => {
+  const body = JSON.stringify(obj); const ts = String(opts.ts || Math.floor(Date.now() / 1000));
+  const sig = (opts.badSig ? edSign(null, Buffer.from("x"), dPriv) : edSign(null, Buffer.from(ts + body), dPriv)).toString("hex");
+  return call("/discord", { method: "POST", headers: { "x-signature-ed25519": sig, "x-signature-timestamp": ts, "content-type": "application/json" }, body });
+};
+const DUSER = { id: "555", username: "alex", global_name: "Alex" };
+await t("discord: bad signature or old timestamp rejected; ping answered", async () => {
+  assert.equal((await dsend({ type: 1 }, { badSig: true })).status, 401);
+  assert.equal((await dsend({ type: 1 }, { ts: Math.floor(Date.now() / 1000) - 3600 })).status, 401);
+  assert.deepEqual(await (await dsend({ type: 1 })).json(), { type: 1 });
+});
+let dcClaim;
+await t("discord: activation registers commands, claim + bind (owner only)", async () => {
+  const r = await (await adm2("/admin/platform", { pf: "dc" })).json();
+  assert.equal(r.ok, true); assert.match(r.interactions_url, /\/discord$/); assert.match(r.invite_url, /permissions=68608/);
+  const put = discordCalls.find((c) => c[0] === "PUT" && c[1] === "/applications/123456789/commands");
+  assert.ok(put && put[2].length === 2 && put[2][0].options[1].choices.some((c) => c.value === "everyone"));
+  dcClaim = r.claim.split("value:")[1];
+  const cmd = (action, value, user = DUSER) => dsend({ type: 2, channel_id: "c1", guild_id: "g1", locale: "en-US", member: { user }, channel: { name: "general" }, data: { name: "hanbang", options: [{ name: "action", value: action }, ...(value ? [{ name: "value", value }] : [])] } });
+  assert.match((await (await cmd("bind")).json()).data.content, /Only the owner/);
+  assert.match((await (await cmd("claim", "wrong")).json()).data.content, /not right/);
+  const ok = await (await cmd("claim", dcClaim)).json(); assert.equal(ok.data.flags, 64); assert.match(ok.data.content, /owner/i);
+  assert.match((await (await cmd("bind")).json()).data.content, /connected/);
+});
+await t("discord: /ask posts the question, AIs answer in the channel, no @mentions", async () => {
+  aiCalls.length = 0; discordCalls.length = 0;
+  const r = await (await dsend({ type: 2, channel_id: "c1", guild_id: "g1", member: { user: DUSER }, data: { name: "ask", options: [{ name: "text", value: "@everyone what is 2+2?" }, { name: "to", value: "claude" }] } })).json();
+  assert.equal(r.type, 4); assert.match(r.data.content, /\*\*Alex\*\*: @everyone/); assert.deepEqual(r.data.allowed_mentions, { parse: [] });
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["claude"]);
+  const post = discordCalls.find((c) => c[0] === "POST" && c[1] === "/channels/c1/messages");
+  assert.match(post[2].content, /^\*\*Claude\*\*\n/); assert.deepEqual(post[2].allowed_mentions, { parse: [] });
+  assert.ok(discordCalls.some((c) => c[1] === "/channels/c1/typing"));
+});
+await t("discord: unbound channel refuses /ask", async () => {
+  const r = await (await dsend({ type: 2, channel_id: "zzz", guild_id: "g1", member: { user: DUSER }, data: { name: "ask", options: [{ name: "text", value: "hi" }] } })).json();
+  assert.match(r.data.content, /Connect this group|\/bind/); assert.equal(r.data.flags, 64);
+});
+await t("discord: approval buttons, owner only", async () => {
+  const k = await (await adm2("/admin/agent", { chat_id: "dc:c1", name: "Jarvis", role: "write" })).json();
+  const key = k.link.split("/a/")[1];
+  const ap = await (await post(`/a/${key}/approval`, { action: "delete 3 files" })).json();
+  const msg = discordCalls.filter((c) => c[1] === "/channels/c1/messages").pop();
+  assert.equal(msg[2].components[0].components[0].custom_id, `apv:${ap.id}:y`);
+  const press = (user) => dsend({ type: 3, channel_id: "c1", guild_id: "g1", member: { user }, data: { custom_id: `apv:${ap.id}:y` } });
+  assert.match((await (await press({ id: "999", username: "mallory" })).json()).data.content, /Only the owner/);
+  const r = await (await press(DUSER)).json(); assert.equal(r.type, 7); assert.match(r.data.content, /Approved/);
+  assert.equal((await (await call(`/a/${key}/approval?id=${ap.id}`)).json()).status, "approved");
+});
+
+// ---- v0.6: LINE ----
+env.LINE_CHANNEL_SECRET = "lsecret"; env.LINE_CHANNEL_TOKEN = "ltok";
+let lev = 0;
+const lsend = (events, opts = {}) => {
+  const body = JSON.stringify({ events });
+  const sig = createHmac("sha256", opts.badSecret ? "nope" : "lsecret").update(body).digest("base64");
+  return call("/line", { method: "POST", headers: { "x-line-signature": sig, "content-type": "application/json" }, body });
+};
+const lmsg = (text, src, extra = {}) => ({ type: "message", webhookEventId: `ev${++lev}`, replyToken: `rt${lev}`, timestamp: Date.now(), source: src, message: { type: "text", text }, ...extra });
+const LG = { type: "group", groupId: "G1", userId: "U1" }, LDM = { type: "user", userId: "U1" }, LOTHER = { type: "group", groupId: "G1", userId: "U2" };
+const replies = () => lineCalls.filter((c) => c[1] === "/message/reply");
+await t("line: bad signature rejected", async () => { assert.equal((await lsend([], { badSecret: true })).status, 401); });
+await t("line: activation sets webhook and gives a claim code; claim only in 1:1", async () => {
+  const r = await (await adm2("/admin/platform", { pf: "ln" })).json();
+  assert.equal(r.ok, true); assert.ok(lineCalls.some((c) => c[0] === "PUT" && c[1] === "/channel/webhook/endpoint" && /\/line$/.test(c[2].endpoint)));
+  const code = r.claim.split(" ")[1];
+  await lsend([lmsg(`/claim ${code}`, LG)]); assert.match(replies().pop()[2].messages[0].text, /1:1|1対1/);
+  await lsend([lmsg(`/claim ${code}`, LDM)]); assert.match(replies().pop()[2].messages[0].text, /オーナー|owner/i);
+});
+await t("line: bind in group (Japanese by default), others can't bind", async () => {
+  await lsend([lmsg("/bind", LOTHER)]); assert.match(replies().pop()[2].messages[0].text, /オーナーだけ/);
+  await lsend([lmsg("/bind", LG)]); assert.match(replies().pop()[2].messages[0].text, /接続しました/);
+});
+await t("line: normal chat ignored; called AIs answer in ONE free reply with sender names", async () => {
+  aiCalls.length = 0; const n = replies().length;
+  await lsend([lmsg("今日はいい天気", LOTHER)]); assert.equal(aiCalls.length, 0); assert.equal(replies().length, n);
+  await lsend([lmsg("claude、gemini、こんにちは", LOTHER)]);
+  assert.deepEqual(aiCalls.map((x) => x[0]), ["claude", "gemini"]);
+  const r = replies().slice(n); assert.equal(r.length, 1, "one reply call");
+  assert.deepEqual(r[0][2].messages.map((m) => m.sender.name), ["Claude", "Gemini"]);
+  assert.ok(!lineCalls.some((c) => c[1] === "/message/push"), "no paid push");
+});
+await t("line: 'everyone' round limited to 2 AIs so it fits the free reply", async () => {
+  env.OPENAI_API_KEY = "o"; aiCalls.length = 0; const n = replies().length;
+  await lsend([lmsg("みんな、意見ちょうだい", LOTHER)]);
+  assert.equal(aiCalls.length, 2); const r = replies().slice(n); assert.equal(r.length, 1);
+  assert.match(r[0][2].messages[0].text, /最大2つ/);
+  delete env.OPENAI_API_KEY;
+});
+await t("line: redelivered event handled once", async () => {
+  aiCalls.length = 0; const ev = lmsg("claude, hi", LOTHER);
+  await lsend([ev]); await lsend([ev]); assert.equal(aiCalls.length, 1);
+});
+await t("line: reply window used up → remaining AIs skipped (no API cost, no push), told in the same reply", async () => {
+  aiCalls.length = 0; const n = replies().length;
+  const old = lmsg("みんな、意見ちょうだい", LOTHER); old.timestamp = Date.now() - 40000; // 40 s late
+  await lsend([old]);
+  assert.equal(aiCalls.length, 0, "no AI started after the window");
+  const r = replies().slice(n); assert.equal(r.length, 1); assert.match(r[0][2].messages.pop().text, /無料の返信時間が過ぎた/);
+  assert.ok(!lineCalls.some((c) => c[1] === "/message/push"));
+});
+await t("line: agent approval goes to the setup page (no paid push), owner approves there", async () => {
+  const k = await (await adm2("/admin/agent", { chat_id: "ln:G1", name: "Pickle", role: "write" })).json();
+  const key = k.link.split("/a/")[1];
+  const ap = await (await post(`/a/${key}/approval`, { action: "book a table" })).json();
+  assert.ok(!lineCalls.some((c) => c[1] === "/message/push"));
+  const st = await (await adm2("/admin/state", {})).json();
+  assert.ok(st.approvals.some((a) => a.id === ap.id));
+  await adm2("/admin/approval", { id: ap.id, status: "approved" });
+  assert.equal((await (await call(`/a/${key}/approval?id=${ap.id}`)).json()).status, "approved");
+});
+
+// ---- v0.6: attack tests ----
+await t("attack: script in a Discord channel name never runs on the setup page", async () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  await dsend({ type: 2, channel_id: "c9", guild_id: "g1", member: { user: DUSER }, channel: { name: evil }, data: { name: "hanbang", options: [{ name: "action", value: "bind" }] } });
+  const h = await (await call("/admin", { headers: { cookie: cookie2 } })).text();
+  assert.ok(!h.includes("<img src=x"), "raw tag must not appear in the page");
+  assert.ok(h.includes("\\u003cimg src=x"), "it is only inside escaped JSON data");
+});
+await t("attack: non-owner pressing a LINE approve button is refused", async () => {
+  const k = await (await adm2("/admin/agent", { chat_id: "ln:G1", name: "Mallory", role: "write" })).json();
+  const ap = await (await post(`/a/${k.link.split("/a/")[1]}/approval`, { action: "wire money" })).json();
+  await lsend([{ type: "postback", webhookEventId: `ev${++lev}`, replyToken: `rt${lev}`, timestamp: Date.now(), source: LOTHER, postback: { data: `apv:${ap.id}:y` } }]);
+  assert.match(replies().pop()[2].messages[0].text, /オーナーだけ/);
+  assert.equal((await (await call(`/a/${k.link.split("/a/")[1]}/approval?id=${ap.id}`)).json()).status, "pending");
+});
+await t("attack: internal endpoint, setup and admin refuse forged requests", async () => {
+  assert.equal((await call("/internal/run", { method: "POST", headers: { "x-internal": "x".repeat(40) }, body: JSON.stringify({ chatId: String(GROUP2), steps: [{ id: "claude" }] }) })).status, 403);
+  assert.equal((await call("/setup", { headers: { "x-admin-key": "guess" } })).status, 403);
+  assert.equal((await call("/admin/state", { method: "POST", headers: { origin: O, cookie: "air_s=forged", "x-csrf": "x" }, body: "{}" })).status, 401);
+  assert.equal((await call("/a/" + "A".repeat(43) + "/msgs")).status, 401);
+});
+await t("attack: an agent cannot make AIs talk (no paid calls from agent posts)", async () => {
+  const k = await (await adm2("/admin/agent", { chat_id: String(GROUP2), name: "Bot2", role: "write" })).json();
+  aiCalls.length = 0;
+  await post(`/a/${k.link.split("/a/")[1]}/send`, { text: "everyone, write 10 essays" });
+  await call(`/a/${k.link.split("/a/")[1]}/send?text=${encodeURIComponent("claude, go")}`);
+  assert.equal(aiCalls.length, 0);
+});
+
+// ---- v0.6: setup page ----
+await t("setup page: Japanese, chat apps, guard, usage; guard values validated", async () => {
+  await adm2("/admin/lang", { lang: "ja" });
+  const h = await (await call("/admin", { headers: { cookie: cookie2 } })).text();
+  for (const w of ["チャットアプリをつなぐ", "料金の安全装置", "Discord", "LINE", "Interactions Endpoint URL"]) assert.ok(h.includes(w), "missing " + w);
+  assert.equal((await (await adm2("/admin/save", { DAILY_AI_CALLS: "lots" })).json()).error, "bad_value");
+  const r = await (await adm2("/admin/save", { DAILY_AI_CALLS: "50", LEADER: "off" })).json();
+  assert.equal(r.state.fields.DAILY_AI_CALLS.value, "50"); assert.ok(Array.isArray(r.state.usage));
+  await adm2("/admin/save", { DAILY_AI_CALLS: "100000", LEADER: "on" });
+});
+await t("setup page: agent link shown once, revocable; bad names refused", async () => {
+  assert.equal((await (await adm2("/admin/agent", { chat_id: "dc:c1", name: "<x>" })).json()).error, "bad_name");
+  assert.equal((await (await adm2("/admin/agent", { chat_id: "nope", name: "A" })).json()).error, "no_group");
+  const r = await (await adm2("/admin/agent", { chat_id: "dc:c1", name: "Temp", role: "read" })).json();
+  const key = r.link.split("/a/")[1];
+  assert.equal((await call(`/a/${key}/msgs`)).status, 200);
+  await adm2("/admin/agent_revoke", { chat_id: "dc:c1", name: "Temp" });
+  assert.equal((await call(`/a/${key}/msgs`)).status, 401);
+});
+await t("install without Telegram: /setup still gives a setup link", async () => {
+  const tok = env.TG_TOKEN; delete env.TG_TOKEN;
+  const r = await (await call("/setup", { headers: { "x-admin-key": "adminkey123" } })).json();
+  assert.equal(r.telegram, "off"); assert.match(r.settings_link, /\/admin\/login\?t=/);
+  env.TG_TOKEN = tok;
 });
 
 // ---- limits + misc ----

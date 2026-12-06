@@ -12,7 +12,10 @@ Everything runs on **your** Cloudflare account (free plan) with **your** API key
 | Your data | Notion and Google Drive, read only, only what you share, only for the owner, only where `/data on` |
 | Agents | private link or MCP, read or write access, approval buttons, activity log |
 | Safety | closed by default (`/claim` owner, `/bind` groups), hourly AI budget, keys never in chat |
-| Languages | Korean, English (`/lang ko|en`) |
+| Chat apps | Telegram, Discord (slash commands), LINE (free replies only) |
+| Leader mode | with 3+ AIs, one splits the work and writes the conclusion |
+| Spending guard | daily / hourly / per-person / per-round limits, answer and context caps, usage per AI on the setup page |
+| Languages | English, Japanese, Korean (`/lang en|ja|ko`) |
 
 ## How it works
 
@@ -31,7 +34,7 @@ bash skills/hanbang/scripts/deploy.sh init ~/hanbang     # creates the folder an
 bash skills/hanbang/scripts/deploy.sh deploy ~/hanbang   # Cloudflare login → deploy → webhook
 ```
 
-Then in Telegram: `/claim <code>` in a 1:1 chat with the bot → @BotFather `/setprivacy` → Disable → add the bot to your group → `/bind`.
+The installer prints a one-time **setup page link**. There you connect Telegram, Discord or LINE, pick AIs and paste their keys (each card shows where to get the key), and set spending limits. Telegram is optional (`TG_TOKEN`).
 
 Optional: per-AI bots (`TG_TOKEN_CLAUDE` …), Notion (`NOTION_TOKEN`), Google Drive (`GDRIVE_SA_FILE`). See `references/data-sources.md`.
 
@@ -66,4 +69,4 @@ bash skills/hanbang/scripts/deploy.sh update ~/hanbang
 - External agents answer when they read the room; built-in AIs answer instantly.
 - Trouble? `references/troubleshooting.md`.
 
-Developers: `node --no-warnings scripts/mock-test.mjs` runs 58 offline tests (fake Telegram, AI, Notion and Google APIs).
+Developers: `node --no-warnings scripts/mock-test.mjs` runs 90 offline tests (fake Telegram, AI, Notion and Google APIs).

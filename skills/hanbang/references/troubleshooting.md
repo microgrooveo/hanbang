@@ -54,3 +54,21 @@ It was revoked (`/revoke`, `/unbind`) or mistyped. The owner makes a new one wit
 
 ## Start over
 In `<dir>`: `npx wrangler delete`, `npx wrangler d1 delete <WORKER_NAME>-db`, then delete `<dir>` and run init again. In @BotFather `/revoke` makes a new token if the old one leaked.
+
+## Discord: "interactions endpoint URL could not be verified"
+Save Application ID, Public Key and Bot Token on the setup page first, then press Activate, then paste the URL. The Public Key must be the one on General Information (64 hex characters).
+
+## Discord: /ask or /hanbang does not appear
+Commands are registered when you press Activate (and again when you change AIs). Discord can take a minute to show them. The bot must be invited with the link the page shows (scopes bot + applications.commands).
+
+## Discord: "This group is not connected"
+Run `/hanbang action:claim value:<code>` once (owner), then `/hanbang action:bind` in that channel.
+
+## LINE: the bot does not answer in the group
+Turn on "Use webhook" and "Allow bot to join group chats" in the LINE Developers console, turn off auto-reply in LINE Official Account Manager, then `/bind` in the group (owner, after `/claim` in a 1:1 chat). Start a message with an AI name: "claude、…" or "みんな、…".
+
+## LINE: "free reply window ended … skipped"
+LINE's free reply token lasts about a minute. Hanbang answers with at most 2 AIs per LINE round. Call AIs one at a time for longer answers, or (paid) turn on LINE push messages on the setup page.
+
+## "Today's AI call limit is reached" / "calling very often"
+Spending guard. Raise the limits on the setup page (step 2) if the cost is fine for you.

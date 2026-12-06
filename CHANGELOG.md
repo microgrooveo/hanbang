@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 — Discord, LINE, Japanese, leader mode, spending guard
+- **Discord**: slash commands `/ask` and `/hanbang`, signed interactions (Ed25519 + 5-minute replay window), approval buttons, AI answers can never @mention anyone.
+- **LINE**: signed webhook (HMAC), natural chat in groups, every round answered in ONE free reply with each AI's name as the sender; paid push off by default; at most 2 AIs per LINE round so answers fit the free reply window.
+- **Japanese** for the bot and the setup page (English is the default; Korean kept).
+- **Leader mode**: with 3+ AIs, the leader splits the work, the others answer their part, the leader concludes (+2 calls; can be turned off).
+- **Spending guard**: daily call limit (150), per-person limit (8 per 10 min), AIs per round (4), answer length cap (800 tokens), transcript cap (~12k characters); usage per AI (calls, tokens) on the setup page.
+- **Setup page**: connect chat apps, create agent links for any group, approve agent requests, three languages.
+- **Install without Telegram**: the installer prints a one-time setup page link.
+- Japanese punctuation (「、」) works when calling several AIs.
+
 ## 0.5.0 — beta-test fixes
 - **AIs no longer answer normal chat.** Before: "Hi everyone!" called every AI (paid), "My friend Claude…" called Claude. Now an AI answers only when the message starts with its name ("claude, …", "hey gpt …", "Claude and Gemini, …"), with `@name`, or when you reply to its message. Names that are everyday words (Gemini, Solar, Mistral, Grok, Kimi, Perplexity) need a comma: "gemini, …". "Everyone" works only at the start ("everyone, …", "@all").
 - **"Everyone" rounds no longer get cut off.** Each AI now runs in its own short Worker invocation (free plan allows 30 s of work after a response and 50 outside requests per invocation). Each AI call times out at 25 s with a clear message.
