@@ -131,7 +131,7 @@ const T = {
   },
 };
 function L(lang) { return T[lang] || T.ko; }
-function langOf(from) { return from && /^ko/i.test(from.language_code || "") ? "ko" : from && from.language_code ? "en" : "ko"; }
+function langOf(from) { return from && /^ko/i.test(from.language_code || "") ? "ko" : "en"; } // English-first: Korean only for Korean-language users
 
 export default {
   async fetch(req, env, ctx) {
