@@ -13,7 +13,7 @@
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang)
 
 1. **위 버튼을 누르세요.** Cloudflare에 로그인하고, GitHub 연결을 물으면 허용하세요.
-2. **`ADMIN_KEY` 칸에 설정 비밀번호를 정해서 입력하세요.** 12자 이상으로 정하고 꼭 적어 두세요. 설정 페이지에 들어갈 때 쓰는 비밀번호예요. 저장한 API 키도 이 비밀번호로 잠기니 나중에 바꾸지 마세요.
+2. **`ADMIN_KEY` 칸에 설정 비밀번호를 정해서 입력하세요.** 8자 이상으로 정하고 꼭 적어 두세요. 설정 페이지에 들어갈 때 쓰는 비밀번호예요. 저장한 API 키도 이 비밀번호로 잠기니 나중에 바꾸지 마세요.
 3. **"Create and deploy"를 누르고 2분쯤 기다리세요.** 끝나면 나오는 주소(`https://hanbang.<내이름>.workers.dev`)를 여세요.
 4. **설정 비밀번호로 로그인하세요.** 이제부터는 페이지가 순서대로 안내해요.
    - **텔레그램:** 텔레그램에서 [@BotFather](https://t.me/BotFather)에게 `/newbot`을 보내 토큰을 받으세요. 페이지에 붙여 넣고 **연결하기** → **텔레그램 열기 → 시작**을 누르면 주인으로 등록돼요.

@@ -23,7 +23,7 @@ Talk to the user in their language. Keep each step to the one thing they must do
 
 Two ways to install. Pick for the user, do not ask:
 
-- **No terminal (best for most people):** the **Deploy to Cloudflare** button in the repository README (`https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang`). The user signs in to Cloudflare, connects GitHub, makes up a setup password (`ADMIN_KEY`, 12+ characters), presses deploy, opens the worker address and signs in. Use this when there is no local shell, or when the user is not technical. Walk them through the README's 5 steps.
+- **No terminal (best for most people):** the **Deploy to Cloudflare** button in the repository README (`https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang`). The user signs in to Cloudflare, connects GitHub, makes up a setup password (`ADMIN_KEY`, 8+ characters), presses deploy, opens the worker address and signs in. Use this when there is no local shell, or when the user is not technical. Walk them through the README's 5 steps.
 - **Claude Code on their computer:** needs Node.js 18+ and curl on a machine with normal internet access. Check `node -v` and `curl -sI https://api.telegram.org | head -1`. If either fails (for example a cloud sandbox that only reaches package registries), use the button instead. On Windows run from Git Bash or WSL.
 
 ## The setup page (/admin)

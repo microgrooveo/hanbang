@@ -13,7 +13,7 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and a 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang)
 
 1. **Press the button above.** Sign in to Cloudflare and connect GitHub when it asks.
-2. **Make up a setup password** in the `ADMIN_KEY` box. Use 12 or more characters and write it down. You type it to open your setup page. Do not change it later, because it also locks the API keys you save.
+2. **Make up a setup password** in the `ADMIN_KEY` box. Use 8 or more characters and write it down. You type it to open your setup page. Do not change it later, because it also locks the API keys you save.
 3. **Press "Create and deploy"** and wait about 2 minutes. When it is done, open the address it shows (`https://hanbang.<your-name>.workers.dev`).
 4. **Sign in** with your setup password. From here the page walks you through everything:
    - **Telegram:** in Telegram, message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token. Paste it on the page → **Connect** → **Open Telegram → Start**. You are now the owner.

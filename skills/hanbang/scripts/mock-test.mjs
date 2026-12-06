@@ -826,7 +826,7 @@ await t("setup page sign-in with the password chosen at deploy; wrong ones are l
 });
 await t("short setup password → password sign-in stays off", async () => {
   const keep = env.ADMIN_KEY; env.ADMIN_KEY = "short";
-  const h = await (await call("/admin", { headers: { "accept-language": "en" } })).text(); assert.match(h, /shorter than 12/); assert.doesNotMatch(h, /<form/);
+  const h = await (await call("/admin", { headers: { "accept-language": "en" } })).text(); assert.match(h, /too short/); assert.match(h, /→ ai-room →/); assert.doesNotMatch(h, /<form/);
   const r = await call("/admin/password", { method: "POST", headers: { origin: O, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ pw: "short" }) });
   assert.equal(r.status, 401); env.ADMIN_KEY = keep;
 });
