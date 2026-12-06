@@ -191,7 +191,7 @@ async function telegramWebhook(req, env, ctx) {
     const p = prev && activeProviders(env).find((x) => x.label === prev.who);
     if (p) called.push(p);
   }
-  if (!called.length && !activeAIs(env).length && ALL_STARTS.some((w) => body.toLowerCase().startsWith(w))) await say(env, chatId, L(lang).no_ai);
+  if (!called.length) { const off = offCalled(env, body); if (off.length) await say(env, chatId, off[0] === "*" ? L(lang).no_ai : L(lang).off_ai.replace("{n}", off.join(", "))); }
   if (called.length) ctx.waitUntil(startRun(env, chatId, called, msg.message_id, lang, { body, isOwner, dataOn: !!chat.data_on, who, userKey: `tg:${fromId}` }));
   return new Response("ok");
 }
@@ -396,8 +396,8 @@ function aiList(env) { return activeAIs(env).map((x) => `${x.label}(${x.names[0]
 //  2. "@name" anywhere in the message
 //  3. the message starts with an "everyone" word ("everyone, …", "@all", "다들 …") → every active AI
 //  (replying to an AI's message also calls it; that is handled with the Telegram reply info)
-function whoIsCalled(env, body) {
-  const active = activeProviders(env);
+function whoIsCalled(env, body, list) {
+  const active = list || activeProviders(env);
   const t = body.toLowerCase().trim();
   if (ALL_STARTS.some((w) => t.startsWith(w))) return active;
   const hits = [];
@@ -421,6 +421,14 @@ function whoIsCalled(env, body) {
     if (new RegExp(`(^|[^a-z0-9_])@${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`).test(t)) add(p);
   }
   return hits;
+}
+// Called an AI that is not turned on (or "everyone" with none on)? Returns the labels, or ["*"] for none on at all.
+function offCalled(env, body) {
+  if (whoIsCalled(env, body).length) return [];
+  const t = body.toLowerCase().trim();
+  if (ALL_STARTS.some((w) => t.startsWith(w))) return activeProviders(env).length ? [] : ["*"];
+  const all = CATALOG.filter((a) => a.kind !== "app" && a.names);
+  return whoIsCalled(env, body, all).map((a) => a.label);
 }
 function latin(s) { return /^[a-z0-9 ]+$/.test(s); }
 function findWord(t, w) {
@@ -1064,8 +1072,8 @@ function json(o, status = 200) { return new Response(JSON.stringify(o), { status
 function text(t) { return new Response(t, { headers: { "content-type": "text/plain; charset=utf-8" } }); }
 
 // What the Discord and LINE handlers use from here.
-const API = { whoIsCalled, startRun, activeProviders, aiList, dataSources, VERSION, json, sayLong, say, isSaveRequest, saveToNotion };
+const API = { whoIsCalled, offCalled, startRun, activeProviders, aiList, dataSources, VERSION, json, sayLong, say, isSaveRequest, saveToNotion };
 function lineTimeUp(env) { return PF.lineTimeUp(env); }
 async function flushLine(env) { return PF.flushLine(env); }
 
-export const _test = { mdToTgHtml, whoIsCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
+export const _test = { mdToTgHtml, whoIsCalled, offCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };

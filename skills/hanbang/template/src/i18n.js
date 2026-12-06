@@ -60,6 +60,7 @@ export const T = {
     fb_usage: "형식: /feedback 불편했던 점이나 바라는 점",
     fb_saved: (u) => `고마워요! 이 방 기록(/log)에 저장했어요. 개발자에게도 보내려면 아래 링크를 눌러 주세요(보내기 전에 내용을 확인할 수 있어요).\n${u}`,
     no_ai: "아직 참여 중인 AI가 없어요. 주인이 /settings 에서 AI를 고르고 키를 넣어 주세요.",
+    off_ai: "{n}은(는) 아직 꺼져 있어요. 주인이 /settings 에서 키를 넣으면 켜져요.",
 
     budget_day: "오늘 AI 호출 한도에 닿았어요(과금 보호). 주인이 /settings 에서 한도를 바꿀 수 있어요.",
     cooldown: "너무 자주 부르고 있어요. 잠시 뒤에 다시 불러 주세요(과금 보호).",
@@ -131,6 +132,7 @@ export const T = {
     fb_usage: "Usage: /feedback what bothered you or what you wish it did",
     fb_saved: (u) => `Thanks! Saved in this group activity log (/log). To send it to the Hanbang developer too, open this link (you can review it first):\n${u}`,
     no_ai: "No AI has joined yet. The owner can pick AIs and add keys with /settings.",
+    off_ai: "{n} is not turned on yet. The owner can add its key with /settings.",
 
     budget_day: "Today's AI call limit is reached (spending guard). The owner can change it in /settings.",
     cooldown: "You're calling the AIs very often. Please wait a moment (spending guard).",
@@ -201,6 +203,7 @@ export const T = {
     fb_usage: "使い方: /feedback 不便だったことや、欲しい機能",
     fb_saved: (u) => `ありがとうございます!このグループの記録(/log)に保存しました。開発者にも送る場合は、下のリンクを開いてください(送る前に内容を確認できます)。\n${u}`,
     no_ai: "まだ参加しているAIがいません。オーナーが /settings でAIを選んでキーを入れてください。",
+    off_ai: "{n} はまだオフです。オーナーが /settings でキーを入れるとオンになります。",
     budget_day: "今日のAI呼び出し上限に達しました(料金保護)。オーナーが /settings で変更できます。",
     cooldown: "呼び出しが多すぎます。少し待ってから呼んでください(料金保護)。",
     round_capped: (n) => `1回に答えるAIは最大${n}つです(料金保護)。オーナーが /settings で変更できます。`,

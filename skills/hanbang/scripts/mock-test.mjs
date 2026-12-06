@@ -871,6 +871,14 @@ await t("web room: calling an AI by name answers in the room; plain chat calls n
   assert.ok(texts.includes("tg:claude, 안녕")); assert.ok(texts.some((x) => x.startsWith("ai:") && x.includes("클로드 답변")));
   const after = await (await roomPost("/admin/room/msgs", { since: m.msgs[m.msgs.length - 1].id })).json(); assert.equal(after.msgs.length, 0);
 });
+await t("web room: calling an AI that is off says so instead of staying silent", async () => {
+  aiCalls.length = 0;
+  const a = await (await roomPost("/admin/room/send", { text: "qwen, hi there" })).json(); assert.deepEqual(a.called, []); assert.equal(aiCalls.length, 0);
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  const last = m.msgs[m.msgs.length - 1]; assert.equal(last.source, "sys"); assert.match(last.text, /Qwen/);
+  const b = await (await roomPost("/admin/room/send", { text: "just chatting, no ai" })).json(); assert.deepEqual(b.called, []);
+  const m2 = await (await roomPost("/admin/room/msgs", { since: last.id })).json(); assert.equal(m2.msgs.length, 1);
+});
 await t("web room: no CSRF token or other site → refused", async () => {
   assert.equal((await roomPost("/admin/room/send", { text: "x" }, ownerCk, "bad")).status, 403);
   assert.equal((await call("/admin/room/send", { method: "POST", headers: { origin: "https://evil.example", "content-type": "application/json", cookie: ownerCk, "x-csrf": ownerCsrf }, body: "{}" })).status, 403);
