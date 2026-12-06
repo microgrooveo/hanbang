@@ -340,7 +340,7 @@ const TXT = {
     s4_none: "먼저 2단계에서 AI를 골라 주세요.", png: "사진 받기", bot_token: "이 AI의 봇 토큰",
     s5_h: "내 자료를 참고하게", s5_p: "내 노션·구글 드라이브를 읽기 전용으로 연결해요. 내가 공유한 페이지·폴더만 보이고, 주인 질문에만 쓰여요. 단톡방에서 /data on 을 해야 켜져요.",
     s6_h: "앱·에이전트·승인", s6_p: "API 키가 없는 앱(피클, 클로드 코드, 코덱스 등)은 여기서 만든 링크로 붙어요. 방을 확인할 때 답하고, 위험한 일은 내 승인을 기다려요.",
-    s6_agents: "연결된 앱·에이전트", finish: "다 됐어요! 단톡방으로 돌아가 AI들을 불러 보세요.", logout: "로그아웃", lang: "English",
+    s6_agents: "연결된 앱·에이전트", finish: "다 됐어요! 위의 \"채팅방 열기\"를 누르거나 단톡방으로 돌아가 AI들을 불러 보세요.", logout: "로그아웃", lang: "English",
     need_login: "로그인이 필요해요. 텔레그램에서 봇에게 1:1로 /settings 를 보내면 15분짜리 로그인 링크가 와요.",
     expired: "링크가 만료됐거나 이미 사용됐어요. 텔레그램에서 /settings 를 다시 보내 주세요.",
     apps_h: "채팅 앱 연결", apps_p: "하나 이상 쓰면 돼요. 앱마다 1회용 코드로 주인을 연결해서 나만 관리할 수 있어요.",
@@ -381,7 +381,7 @@ const TXT = {
     s4_none: "Pick an AI in step 2 first.", png: "Download picture", bot_token: "This AI's bot token",
     s5_h: "Let them read your docs", s5_p: "Connect your own Notion and Google Drive, read only. Only pages and folders you share are visible, only for your questions, and only after /data on in the group.",
     s6_h: "Apps, agents and approvals", s6_p: "Apps with no API key (Pickle, Claude Code, Codex…) join through a link you make here. They answer when they check the room; risky actions wait for your approval.",
-    s6_agents: "Connected apps and agents", finish: "All set! Go back to your group and call your AIs.", logout: "Sign out", lang: "한국어",
+    s6_agents: "Connected apps and agents", finish: "All set! Press \"Open chat room\" at the top, or go back to your group, and call your AIs.", logout: "Sign out", lang: "한국어",
     need_login: "Please sign in: send /settings to the bot in a 1:1 chat and open the 15-minute link it sends.",
     expired: "This link expired or was already used. Send /settings to the bot again.",
     apps_h: "Connect your chat app", apps_p: "Use one or more. Each needs its own owner link (a one-time code) so only you control it.",
@@ -422,7 +422,7 @@ const TXT = {
     s4_none: "先にステップ2でAIを選んでください。", png: "画像を保存", bot_token: "このAIのボットトークン",
     s5_h: "自分の資料を参照させる", s5_p: "自分のNotionとGoogleドライブを読み取り専用でつなぎます。共有したページ・フォルダだけが見え、オーナーの質問にだけ使われ、グループで /data on のあとに有効になります。",
     s6_h: "アプリ・エージェント・承認", s6_p: "APIキーのないアプリは、ここで作るリンクで参加します。部屋を確認したときに答え、危険な操作はあなたの承認が必要です。",
-    s6_agents: "接続中のアプリ・エージェント", finish: "完了です!グループに戻ってAIを呼んでみてください。", logout: "ログアウト", lang: "English",
+    s6_agents: "接続中のアプリ・エージェント", finish: "完了です!上の「チャットを開く」を押すか、グループに戻ってAIを呼んでみてください。", logout: "ログアウト", lang: "English",
     need_login: "ログインが必要です。ボットとの1対1トークで /settings を送ると、15分有効のログインリンクが届きます。",
     expired: "リンクの期限が切れたか、すでに使われています。/settings をもう一度送ってください。",
     apps_h: "チャットアプリをつなぐ", apps_p: "1つ以上使えます。アプリごとに1回限りのコードでオーナーをつなぐので、管理できるのはあなただけです。",
@@ -482,7 +482,7 @@ function renderPage(sess, st) {
   };
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${t.title}</title><style>${CSS}</style></head><body>
-<header><div class="brand">${lang === "ko" ? `한방 <span class=mut style="font-weight:500">Hanbang</span>` : "Hanbang"}</div><div class="hb"><select id="lg" aria-label="Language"><option value="en"${lang === "en" ? " selected" : ""}>English</option><option value="ja"${lang === "ja" ? " selected" : ""}>日本語</option><option value="ko"${lang === "ko" ? " selected" : ""}>한국어</option></select><button id="lo" class="ghost">${t.logout}</button></div></header>
+<header><div class="brand">${lang === "ko" ? `한방 <span class=mut style="font-weight:500">Hanbang</span>` : "Hanbang"}</div><div class="hb"><a href="/admin/room" style="background:#5b3fd6;color:#fff;text-decoration:none;font-weight:600;padding:8px 14px;border-radius:10px">${lang === "ko" ? "채팅방 열기" : lang === "ja" ? "チャットを開く" : "Open chat room"}</a><select id="lg" aria-label="Language"><option value="en"${lang === "en" ? " selected" : ""}>English</option><option value="ja"${lang === "ja" ? " selected" : ""}>日本語</option><option value="ko"${lang === "ko" ? " selected" : ""}>한국어</option></select><button id="lo" class="ghost">${t.logout}</button></div></header>
 <main><div id="intro"><h1>${t.title}</h1><p class="sub">${t.sub}</p></div><ol id="stepper"></ol><section id="panel"></section>
 <nav class="nav"><button id="prev" class="ghost">${t.prev}</button><button id="next" class="pri">${t.next}</button></nav></main>
 <div id="sheet" class="sheet" hidden><div class="sheet-in" id="sheet-in"></div></div>
