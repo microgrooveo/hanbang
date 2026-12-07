@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.9.0
+## 0.10.0
+
+- **Rooms.** Make as many web rooms as you like; invite one person for a 1:1 room. Guests see only their room.
+- **Photos** (shrunk on the phone before sending), **search** in a room, **download a chat** as text.
+- **Phone notifications** (web push, Android, desktop and iPhone home-screen app). Nothing of the message goes through the push service.
+- **Instant messages** with long polling: one waiting request instead of polling every few seconds (far fewer requests, well under the free limit).
+- **Another device:** the owner makes a one-time sign-in link; password sign-in now lasts 30 days.
+- **Full answers on request** ("report", "in detail", "step by step", 자세히…), up to 3× longer; a cut answer says so. Setting: auto / always short / always long.
+- **Recovery code** for saved keys: change a forgotten setup password and unlock the keys with the code.
+- **Auto-update** for Deploy-button installs (weekly GitHub Action; tests run before anything is pushed).
+- **Clear warnings:** Gemini free-tier training, Slack admin approval for company workspaces.
+- **Anonymous install stats** (country and version, once a day; can be turned off) go to a neutral address.
 
 - **Slack.** One click creates a pre-filled Slack app; paste two values and connect. Each AI posts under its own name. Inviting the bot to a channel connects it. Approve buttons work in Slack.
 - **Faster.** The Worker runs next to the user again; only AI calls refused for their location go through a small US Durable Object. Gemini defaults to the fast flash-lite model and thinks "low" for chat.

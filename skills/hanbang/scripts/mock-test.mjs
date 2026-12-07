@@ -35,10 +35,12 @@ const D1 = {
   },  async batch(list) { return Promise.all(list.map((st) => st.run())); },
 };
 
-const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = []; const slackCalls = [];
+const sent = []; const aiCalls = []; const tgCalls = []; const dataCalls = []; const discordCalls = []; const lineCalls = []; const slackCalls = []; const pushCalls = [];
 let tgMsgId = 1000; let failBotToken = null;
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+const pings = [];
 globalThis.fetch = async (u, opt = {}) => {
+  if (String(u).startsWith("https://hanbang-stats.")) { pings.push(JSON.parse(opt.body)); return new Response("{\"ok\":true}"); }
   let body = {};
   try { body = opt.body ? JSON.parse(opt.body) : {}; } catch { body = opt.body; }
   const ok = (o) => new Response(JSON.stringify(o), { status: 200 });
@@ -63,6 +65,7 @@ globalThis.fetch = async (u, opt = {}) => {
     if (u.includes("/export")) return new Response("드라이브 예산안: 300만원");
     return ok({ files: [{ id: "f1", name: "예산안", mimeType: "application/vnd.google-apps.document", webViewLink: "https://docs.google.com/d/f1" }, { id: "f2", name: "사진.png", mimeType: "image/png" }] });
   }
+  if (u.startsWith("https://push.example/")) { pushCalls.push([u, opt.headers]); return new Response("", { status: u.endsWith("/gone") ? 410 : 201 }); }
   if (u.startsWith("https://slack.com/api/")) {
     const m = u.split("/").pop(); slackCalls.push([m, body, opt.headers]);
     if (m === "auth.test") return ok(opt.headers.authorization === "Bearer xoxb-bad" ? { ok: false, error: "invalid_auth" } : { ok: true, user_id: "UBOT", user: "hanbang", team: "Acme" });
@@ -96,7 +99,7 @@ globalThis.fetch = async (u, opt = {}) => {
     return ok({ data: [{ id: "claude-opus-x" }, { id: "claude-sonnet-x" }] });
   }
   if (u.startsWith("https://api.anthropic.com/v1/messages") && globalThis.__busy > 0) { globalThis.__busy--; aiCalls.push(["claude-busy", body]); return new Response(JSON.stringify({ error: { message: "Overloaded" } }), { status: 529 }); }
-  if (u.startsWith("https://api.anthropic.com/")) { aiCalls.push(["claude", body, opt.headers]); return ok({ content: [{ type: "text", text: "클로드 답변" }] }); }
+  if (u.startsWith("https://api.anthropic.com/")) { aiCalls.push(["claude", body, opt.headers]); return ok({ content: [{ type: "text", text: "클로드 답변" }], stop_reason: globalThis.__cut ? "max_tokens" : "end_turn" }); }
   if (u === "https://api.deepseek.com/models") return ok({ data: [{ id: "deepseek-chat" }, { id: "deepseek-reasoner" }] });
   if (u === "https://api.deepseek.com/chat/completions") { aiCalls.push(["deepseek", body, opt.headers]); return ok({ choices: [{ message: { content: "<think>hmm</think>딥시크 답변" } }] }); }
   if (u === "https://openrouter.ai/api/v1/chat/completions") { aiCalls.push(["custom", body, opt.headers]); return ok({ choices: [{ message: { content: "라마 답변" } }] }); }
@@ -966,6 +969,22 @@ await t("web room: owner can save to Notion too", async () => {
   assert.ok(m.msgs.some((x) => x.source === "sys" && /notion\.so\/newpage/.test(x.text)));
   env.NOTION_TOKEN = keepN;
 });
+// ---- anonymous install stats ----
+await t("stats: one anonymous ping a day (id, version, country, apps); off switch works", async () => {
+  db.prepare("DELETE FROM settings WHERE k IN ('stats_last', 'install_id')").run(); pings.length = 0;
+  db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('country', 'US')").run();
+  await call("/admin/room", { headers: { cookie: ownerCk } });
+  assert.equal(pings.length, 1);
+  const pg = pings[0]; assert.match(pg.id, /^[A-Za-z0-9_-]{16,}$/); assert.equal(pg.v, mod.VERSION); assert.equal(pg.c, "US"); assert.ok(pg.apps.includes("wb"));
+  assert.deepEqual(Object.keys(pg).sort(), ["apps", "c", "id", "v"]);
+  await call("/admin/room", { headers: { cookie: ownerCk } }); await worker.scheduled({}, env);
+  assert.equal(pings.length, 1, "at most once a day");
+  db.prepare("DELETE FROM settings WHERE k = 'stats_last'").run();
+  db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('cfg:TELEMETRY', 'off')").run();
+  await call("/admin/room", { headers: { cookie: ownerCk } }); await worker.scheduled({}, env);
+  assert.equal(pings.length, 1, "off means no ping");
+  db.prepare("DELETE FROM settings WHERE k = 'cfg:TELEMETRY'").run();
+});
 await t("Gemini 3 is asked to think low (fast chat answers)", async () => {
   const g = mod._test.geminiThinking;
   assert.equal(g("gemini-3.8-flash").thinkingConfig.thinkingLevel, "low");
@@ -1049,5 +1068,130 @@ await t("team with one AI: plan, research, review and conclusion by the same AI"
   assert.deepEqual(pr({}, two, true, "en").map((x) => [x.id, x.role, x.persona || ""]), [["claude", "plan", ""], ["gemini", "part", "Research"], ["claude", "part", "Review"], ["claude", "conclude", ""]]);
   assert.equal(pr({}, [...two, { id: "gpt", label: "GPT" }], true, "en")[1].role, "part", "3+ AIs keep the normal leader mode");
   assert.ok(mod._test.whoIsCalled(env, "팀, 신제품 이름 지어줘").length > 0);
+});
+await t("rooms: owner makes a room, invites one person (1:1), guests see only their room", async () => {
+  const c = await (await roomPost("/admin/room/create", { title: "Plans" })).json();
+  assert.ok(/^wb:[A-Za-z0-9_-]+$/.test(c.id));
+  const list = await (await roomPost("/admin/room/rooms", {})).json();
+  assert.ok(list.rooms.some((r) => r.id === c.id && r.title === "Plans") && list.rooms[0].id === "wb:main");
+  await roomPost("/admin/room/send", { room: c.id, text: "only in plans" });
+  const inPlans = await (await roomPost("/admin/room/msgs", { room: c.id, since: 0 })).json();
+  assert.ok(inPlans.msgs.some((m) => m.text === "only in plans"));
+  const inMain = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  assert.ok(!inMain.msgs.some((m) => m.text === "only in plans"), "rooms are separate");
+  const inv = await (await roomPost("/admin/room/invite", { room: c.id, name: "Jo" })).json();
+  const j = await call(new URL(inv.link).pathname);
+  const ck = j.headers.get("set-cookie").split(";")[0];
+  const h = await (await call("/admin/room", { headers: { cookie: ck } })).text();
+  const cs = h.match(/"csrf":"([0-9a-f]+)"/)[1];
+  assert.match(h, /Plans/);
+  const gm = await (await roomPost("/admin/room/msgs", { room: "wb:main", since: 0 }, ck, cs)).json();
+  assert.ok(gm.msgs.some((m) => m.text === "only in plans"), "a guest always gets their own room, whatever they ask for");
+  assert.equal((await roomPost("/admin/room/create", { title: "x" }, ck, cs)).status, 403);
+  const page = await (await call("/admin/room?r=" + encodeURIComponent(c.id), { headers: { cookie: ownerCk } })).text();
+  assert.match(page, /"room":"wb:/);
+  globalThis.__plans = c.id;
+});
+await t("photos: shrunk image is stored, shown only to people in that room, caption can call an AI", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  aiCalls.length = 0;
+  const r = await (await roomPost("/admin/room/photo", { data: png, caption: "claude, what is this?" })).json();
+  assert.ok(r.id); assert.deepEqual(r.called, ["Claude"]);
+  const img = await call("/admin/room/photo/" + r.id, { headers: { cookie: ownerCk } });
+  assert.equal(img.status, 200); assert.equal(img.headers.get("content-type"), "image/png");
+  assert.equal((await call("/admin/room/photo/" + r.id)).status, 401, "not signed in: no photo");
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  assert.ok(m.msgs.some((x) => x.text.startsWith("[photo:" + r.id + "]")));
+  assert.equal((await roomPost("/admin/room/photo", { data: "data:text/html;base64,PGI+" })).status, 400, "only images");
+  assert.equal((await roomPost("/admin/room/photo", { data: "data:image/png;base64," + "A".repeat(1_500_000) })).status, 413);
+});
+await t("search and download the chat", async () => {
+  await roomPost("/admin/room/send", { text: "the budget is 300 dollars" });
+  const s1 = await (await roomPost("/admin/room/search", { q: "budget" })).json();
+  assert.ok(s1.msgs.some((m) => m.text.includes("300 dollars")));
+  const s2 = await (await roomPost("/admin/room/search", { q: "%" })).json();
+  assert.ok(s2.msgs.every((m) => m.text.includes("%")), "wildcards are searched as text");
+  const ex = await call("/admin/room/export", { headers: { cookie: ownerCk } });
+  assert.match(ex.headers.get("content-disposition"), /attachment/);
+  assert.match(await ex.text(), /300 dollars/);
+});
+await t("new messages arrive by long polling (one request waits, returns as soon as something is new)", async () => {
+  const lastId = (await (await roomPost("/admin/room/msgs", { since: 0 })).json()).msgs.slice(-1)[0].id;
+  const t0 = Date.now();
+  const waiting = roomPost("/admin/room/msgs", { since: lastId, wait: true });
+  await new Promise((r) => setTimeout(r, 1200));
+  await roomPost("/admin/room/send", { text: "ping for the long poll" });
+  const got = await (await waiting).json();
+  assert.ok(got.msgs.some((m) => m.text === "ping for the long poll")); assert.ok(Date.now() - t0 < 8000);
+});
+await t("push notifications: subscribe, others get a wake-up (no text through the push service), owner sees what to show", async () => {
+  const page = await (await call("/admin/room", { headers: { cookie: ownerCk } })).text();
+  assert.match(page, /"vapid":"[A-Za-z0-9_-]{80,}"/);
+  const sw = await call("/admin/room/sw.js");
+  assert.equal(sw.headers.get("service-worker-allowed"), "/admin/");
+  assert.equal((await roomPost("/admin/room/push", { sub: { endpoint: "http://insecure" } })).status, 400);
+  await roomPost("/admin/room/push", { sub: { endpoint: "https://push.example/owner1" } });
+  await roomPost("/admin/room/push", { sub: { endpoint: "https://push.example/gone" } });
+  db.prepare("DELETE FROM settings WHERE k = 'seen:Owner'").run();
+  pushCalls.length = 0;
+  const inv = await (await roomPost("/admin/room/invite", { name: "Pia" })).json();
+  const gck = (await call(new URL(inv.link).pathname)).headers.get("set-cookie").split(";")[0];
+  const gcs = (await (await call("/admin/room", { headers: { cookie: gck } })).text()).match(/"csrf":"([0-9a-f]+)"/)[1];
+  db.prepare("DELETE FROM settings WHERE k = 'seen:Owner'").run();
+  assert.equal((await roomPost("/admin/room/send", { text: "hello from the guest" }, gck, gcs)).status, 200);
+  assert.equal(pushCalls.length, 2);
+  assert.match(pushCalls[0][1].authorization, /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=[\w-]+$/);
+  assert.ok(!db.prepare("SELECT 1 AS x FROM push_subs WHERE endpoint = 'https://push.example/gone'").get(), "dead subscriptions are removed");
+  const latest = await (await call("/admin/room/push-latest", { headers: { cookie: ownerCk } })).json();
+  assert.match(latest.body, /hello from the guest/);
+  pushCalls.length = 0;
+  await roomPost("/admin/room/send", { text: "owner writes" });
+  assert.equal(pushCalls.length, 0, "no push to the person who wrote it");
+});
+await t("owner: one-time sign-in link for another device; deleting a room removes its messages", async () => {
+  const d = await (await roomPost("/admin/room/device", {})).json();
+  assert.match(d.link, /\/admin\/login\/[\w-]{20,}$/);
+  assert.equal((await roomPost("/admin/room/delete", {})).status, 400, "the main room stays");
+  const id = globalThis.__plans;
+  assert.equal((await roomPost("/admin/room/delete", { room: id })).status, 200);
+  assert.ok(!db.prepare("SELECT 1 AS x FROM messages WHERE chat_id = ?").get(id));
+});
+await t("long answers: 'in detail' / 'report' / '자세히' raise the length cap and drop the 'short' rule; a cut answer says so", async () => {
+  const W = mod._test;
+  assert.ok(W.wantsLong("claude, explain step by step how DNS works") && W.wantsLong("클로드, 보고서 작성해 줘") && W.wantsLong("詳しく教えて"));
+  assert.ok(!W.wantsLong("claude, hi") && !W.wantsLong("gemini 안녕"));
+  aiCalls.length = 0;
+  await roomPost("/admin/room/send", { text: "claude, write a report on our Q3 plans in detail" });
+  await new Promise((r) => setTimeout(r, 300));
+  const c = aiCalls.find((x) => x[0] === "claude");
+  assert.ok(c, "claude was called");
+  assert.equal(c[1].max_tokens, 2400); assert.match(c[1].system, /full answer/); assert.doesNotMatch(c[1].system, /a few short lines/);
+  aiCalls.length = 0; globalThis.__cut = true;
+  await roomPost("/admin/room/send", { text: "claude, hi" });
+  await new Promise((r) => setTimeout(r, 300));
+  globalThis.__cut = false;
+  const c2 = aiCalls.find((x) => x[0] === "claude"); assert.equal(c2[1].max_tokens, 800);
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  assert.ok(m.msgs.some((x) => x.source === "ai" && /continue|계속|続けて/.test(x.text)), "the cut answer tells how to get the rest");
+});
+await t("recovery code: shown once; after the setup password changes, it unlocks the saved keys again", async () => {
+  let st = await (await adm2("/admin/state", {})).json();
+  if (!st.recovery) st = (await (await adm2("/admin/recovery_new", {})).json()).state;
+  const code = st.recovery;
+  assert.match(code, /^[A-Z2-9]{5}(-[A-Z2-9]{5}){3}$/);
+  st = (await (await adm2("/admin/recovery_saved", {})).json()).state;
+  assert.equal(st.recovery, ""); assert.equal(st.locked, false);
+  assert.ok(st.fields.ANTHROPIC_API_KEY.set);
+  const keep = env.ADMIN_KEY; env.ADMIN_KEY = "a-brand-new-password";
+  mod._test.invalidateConfig();
+  st = await (await adm2("/admin/state", {})).json();
+  assert.equal(st.locked, true, "keys locked after the password changed");
+  assert.equal((await adm2("/admin/recover", { code: "AAAAA-BBBBB-CCCCC-DDDDD" })).status, 400);
+  const ok = await (await adm2("/admin/recover", { code: code.toLowerCase().replace(/-/g, " ") })).json();
+  assert.equal(ok.ok, true); assert.equal(ok.state.locked, false);
+  const cfg = await mod._test.withConfig(env); assert.equal(cfg.ANTHROPIC_API_KEY, "sk-ant-new");
+  env.ADMIN_KEY = keep; mod._test.invalidateConfig();
+  assert.equal((await (await adm2("/admin/recover", { code })).json()).ok, true, "and back again");
+  db.prepare("DELETE FROM audit WHERE action = 'recover_bad'").run();
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);

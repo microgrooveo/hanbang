@@ -105,3 +105,19 @@ CREATE TABLE IF NOT EXISTS people (
   exp INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+
+-- Web room photos (shrunk in the browser, kept as base64) and push-notification subscriptions.
+CREATE TABLE IF NOT EXISTS photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  data TEXT NOT NULL,
+  who TEXT,
+  ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  who TEXT NOT NULL,
+  ts INTEGER NOT NULL
+);

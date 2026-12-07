@@ -11,6 +11,7 @@ const ENC = new TextEncoder();
 const DEC = new TextDecoder();
 const LOGIN_TTL = 15 * 60;
 const SESSION_TTL = 2 * 3600;
+const PW_SESSION_TTL = 30 * 86400; // password sign-in on a device (PC or phone app) stays signed in for 30 days
 const CACHE_MS = 30 * 1000;
 
 export const FIELDS = [
@@ -36,6 +37,8 @@ export const FIELDS = [
   { k: "ROUNDS_PER_USER_10MIN", kind: "plain", re: /^\d{1,3}$/, def: "8" },
   { k: "LEADER", kind: "plain", re: /^(on|off)$/, def: "on" },
   { k: "LINE_ALLOW_PUSH", kind: "plain", re: /^[01]$/, def: "0" },
+  { k: "TELEMETRY", kind: "plain", re: /^(on|off)$/, def: "on" },
+  { k: "ANSWER_LENGTH", kind: "plain", re: /^(auto|short|long)$/, def: "auto" },
 ];
 const FIELD = Object.fromEntries(FIELDS.map((f) => [f.k, f]));
 
@@ -66,12 +69,58 @@ export async function withConfig(env) {
   return cfg;
 }
 
-async function aesKey(env) {
-  const raw = await crypto.subtle.digest("SHA-256", ENC.encode(`ai-room-secrets:${env.ADMIN_KEY}`));
-  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
-}
+// Saved keys are encrypted with one random data key. That data key is stored twice, each copy locked:
+// once with the setup password (ADMIN_KEY) and once with a recovery code shown to the owner once.
+// So a forgotten password is not the end: set a new ADMIN_KEY in Cloudflare, sign in, enter the recovery code.
+// (Existing installs: the key they already used becomes the data key, so nothing has to be re-encrypted.)
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const kek = async (label, secret) => crypto.subtle.importKey("raw", await crypto.subtle.digest("SHA-256", ENC.encode(`${label}:${secret}`)), "AES-GCM", false, ["encrypt", "decrypt"]);
+async function wrap(raw, key) { const iv = crypto.getRandomValues(new Uint8Array(12)); return `${b64(iv)}.${b64(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, raw)))}`; }
+async function unwrap(w, key) { const [iv, ct] = String(w).split("."); return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, key, unb64(ct))); }
+const normCode = (c) => String(c || "").toUpperCase().replace(/[^A-Z2-9]/g, "");
+function newRecoveryCode() { const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; const r = crypto.getRandomValues(new Uint8Array(20)); const c = [...r].map((x) => A[x % 32]).join(""); return c.match(/.{5}/g).join("-"); }
+const getS = async (env, k) => { const r = await env.DB.prepare("SELECT v FROM settings WHERE k = ?").bind(k).first(); return r ? r.v : null; };
+const putS = (env, k, v) => env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)").bind(k, v).run();
+export class KeysLocked extends Error {}
+let dek = null;
+async function dataKeyRaw(env) {
+  if (dek && dek.admin === env.ADMIN_KEY) return dek.raw;
+  let w = await getS(env, "dek:pw"), raw;
+  if (!w) {
+    raw = new Uint8Array(await crypto.subtle.digest("SHA-256", ENC.encode(`ai-room-secrets:${env.ADMIN_KEY}`)));
+    await env.DB.prepare("INSERT OR IGNORE INTO settings (k, v) VALUES ('dek:pw', ?)").bind(await wrap(raw, await kek("dek-pw", env.ADMIN_KEY))).run();
+    if ((await getS(env, "dek:pw")) && !(await getS(env, "dek:rc"))) await setRecovery(env, raw);
+    w = await getS(env, "dek:pw");
+  }
+  try { raw = await unwrap(w, await kek("dek-pw", env.ADMIN_KEY)); } catch { throw new KeysLocked("locked"); }
+  dek = { admin: env.ADMIN_KEY, raw };
+  return raw;
+}
+async function setRecovery(env, raw) {
+  const code = newRecoveryCode();
+  await putS(env, "dek:rc", await wrap(raw, await kek("dek-rc", normCode(code))));
+  const k = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+  await putS(env, "rc:new", await wrap(ENC.encode(code), k)); // shown on the setup page until the owner says it is saved
+}
+export async function keysLocked(env) { try { await dataKeyRaw(env); return false; } catch (e) { return e instanceof KeysLocked; } }
+async function recover(env, code) {
+  const w = await getS(env, "dek:rc");
+  if (!w) return { error: "no_recovery" };
+  let raw;
+  try { raw = await unwrap(w, await kek("dek-rc", normCode(code))); } catch { return { error: "bad_code" }; }
+  await putS(env, "dek:pw", await wrap(raw, await kek("dek-pw", env.ADMIN_KEY)));
+  dek = null; invalidateConfig();
+  return { ok: true };
+}
+async function pendingRecoveryCode(env) {
+  const w = await getS(env, "rc:new");
+  if (!w) return "";
+  try { return DEC.decode(await unwrap(w, await crypto.subtle.importKey("raw", await dataKeyRaw(env), "AES-GCM", false, ["decrypt"]))); } catch { return ""; }
+}
+async function aesKey(env) {
+  return crypto.subtle.importKey("raw", await dataKeyRaw(env), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
 async function encrypt(env, plain) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(env), ENC.encode(plain));
@@ -132,6 +181,16 @@ export async function handleAdmin(req, env, url) {
   const sess = await session(env, req);
   if (!sess) return signInPage(req, env, "", 401);
   if (p === "/admin" && req.method === "GET") return html(renderPage(sess, await state(env)));
+  // Recovery: the code unlocks saved keys after the setup password was changed (or forgotten and replaced).
+  if (p === "/admin/recover" && req.method === "POST") {
+    if (req.headers.get("origin") !== url.origin || req.headers.get("x-csrf") !== sess.csrf) return json({ error: "forbidden" }, 403);
+    const tries = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action = 'recover_bad' AND ts > ?").bind(now() - 3600).first();
+    if (tries && tries.n >= 10) return json({ error: "too_many" }, 429);
+    const body = await req.json().catch(() => ({}));
+    const r = await recover(env, body.code);
+    await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', ?, '', ?)").bind(r.ok ? "recover_ok" : "recover_bad", now()).run();
+    return json(r.ok ? { ok: true, state: await state(env) } : r, r.ok ? 200 : 400);
+  }
   if (req.method === "POST") {
     if (req.headers.get("origin") !== url.origin || req.headers.get("x-csrf") !== sess.csrf) return json({ error: "forbidden" }, 403);
     const body = await req.json().catch(() => ({}));
@@ -148,6 +207,8 @@ export async function handleAdmin(req, env, url) {
       return json(d.error ? d : { ok: true, state: await state(env) });
     }
     if (p === "/admin/agent") return json(await createAgent(env, url.origin, body));
+    if (p === "/admin/recovery_saved") { await env.DB.prepare("DELETE FROM settings WHERE k = 'rc:new'").run(); return json({ ok: true, state: await state(env) }); }
+    if (p === "/admin/recovery_new") { await setRecovery(env, await dataKeyRaw(env)); return json({ ok: true, state: await state(env) }); }
     if (p === "/admin/agent_revoke") {
       await env.DB.prepare("UPDATE agents SET revoked = 1 WHERE chat_id = ? AND name = ?").bind(String(body.chat_id || ""), String(body.name || "")).run();
       await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES (?, 'owner', 'agent_revoke', ?, ?)").bind(String(body.chat_id || ""), String(body.name || ""), now()).run();
@@ -184,7 +245,9 @@ async function state(env) {
     dc: { on: !!(cfg.DISCORD_APP_ID && cfg.DISCORD_PUBLIC_KEY && cfg.DISCORD_BOT_TOKEN), owner: !!(await get(ownerKey("dc"))) },
     ln: { on: !!(cfg.LINE_CHANNEL_SECRET && cfg.LINE_CHANNEL_TOKEN), owner: !!(await get(ownerKey("ln"))) },
   };
-  return { fields, groups, agents, bot: await get("bot_username"), owner: !!(await get("owner_id")), platforms, usage, week: week ? week.calls : 0, approvals };
+  const locked = await keysLocked(env);
+  return { fields, groups, agents, bot: await get("bot_username"), owner: !!(await get("owner_id")), platforms, usage, week: week ? week.calls : 0, approvals,
+    locked, recovery: locked ? "" : await pendingRecoveryCode(env) };
 }
 
 // Agent links can be made here for any connected group (Telegram, Discord or LINE). The link is shown once.
@@ -364,6 +427,7 @@ const TXT = {
     apv_h: "승인 대기", apv_none: "기다리는 요청이 없어요.", approve: "✅ 승인", reject: "❌ 거절",
     agent_new: "새 에이전트 링크", agent_group: "그룹", agent_name: "이름", agent_role: "권한", agent_create: "링크 만들기", agent_once: "지금 복사하세요. 한 번만 보여요. 그 AI에게만 주세요.", revoke: "막기", app_guides: "앱별 연결 방법",
     guard_h: "🛡️ 과금 안전장치", guard_p: "한방은 스스로 AI를 부르지 않아요. 사람의 메시지만 호출을 시작해요. 아래 한도가 요금 폭주를 막아요.",
+    rc_h: "복구 코드를 저장해 두세요", rc_p: "설정 비밀번호를 잊어버려도, 이 코드가 있으면 저장한 AI 키를 다시 열 수 있어요. 비밀번호 관리자나 메모에 저장하세요. 이 화면에서만 보여요.", rc_saved: "저장했어요", rc_locked_h: "저장한 키가 잠겨 있어요", rc_locked_p: "설정 비밀번호(ADMIN_KEY)가 바뀌어서 예전에 저장한 키를 열 수 없어요. 처음 설치 때 받은 복구 코드를 넣으면 다시 열려요. 코드가 없다면 키를 다시 넣으면 돼요.", rc_unlock: "키 잠금 풀기", rc_bad: "복구 코드가 맞지 않아요.", rc_many: "시도가 너무 많아요. 1시간 뒤에 다시 해 주세요.", g_tele: "익명 설치 통계 보내기 (나라·버전만, 하루 1번)", g_len: "답변 길이", len_auto: "자동 (보고서·자세히 요청엔 길게)", len_short: "항상 짧게", len_long: "항상 길게",
     g_daily: "하루 AI 호출 수(전체)", g_hour: "그룹별 시간당 AI 답변 수", g_round: "한 번에 답하는 AI 수", g_user: "1인 10분당 호출 수", g_leader: "리더 모드(AI 3개 이상, 호출 +2)", g_push: "라인 유료 푸시 메시지",
     on_l: "켜기", off_l: "끄기", usage_h: "오늘 AI 호출", week: "· 최근 7일:", calls: "회", tok: "토큰 입력/출력", usage_none: "오늘은 아직 AI 호출이 없어요.",
   },
@@ -406,6 +470,7 @@ const TXT = {
     apv_h: "Waiting for your approval", apv_none: "Nothing waiting.", approve: "✅ Approve", reject: "❌ Reject",
     agent_new: "New agent link", agent_group: "Group", agent_name: "Name", agent_role: "Access", agent_create: "Create link", agent_once: "Copy it now. It is shown only once; give it only to that AI.", revoke: "Revoke", app_guides: "How each app joins",
     guard_h: "🛡️ Spending guard", guard_p: "Hanbang never calls an AI on its own: only a person's message starts a round. These limits stop runaway costs.",
+    rc_h: "Save your recovery code", rc_p: "If you ever forget the setup password, this code unlocks your saved AI keys again. Keep it in a password manager or a note. It is shown only here.", rc_saved: "I saved it", rc_locked_h: "Your saved keys are locked", rc_locked_p: "The setup password (ADMIN_KEY) changed, so the keys saved before cannot be opened. Enter the recovery code you saved when you installed. No code? Just enter your keys again.", rc_unlock: "Unlock keys", rc_bad: "That recovery code does not match.", rc_many: "Too many tries. Try again in an hour.", g_tele: "Send anonymous install stats (country and version only, once a day)", g_len: "Answer length", len_auto: "Auto (long when you ask for a report or detail)", len_short: "Always short", len_long: "Always long",
     g_daily: "AI calls per day (all groups)", g_hour: "AI replies per group per hour", g_round: "AIs per round", g_user: "Rounds per person per 10 min", g_leader: "Leader mode (3+ AIs, +2 calls)", g_push: "LINE paid push messages",
     on_l: "on", off_l: "off", usage_h: "AI calls today", week: "· last 7 days:", calls: "calls", tok: "tokens in/out", usage_none: "No AI calls yet today.",
   },
@@ -448,15 +513,16 @@ const TXT = {
     apv_h: "承認待ち", apv_none: "待っているリクエストはありません。", approve: "✅ 承認", reject: "❌ 却下",
     agent_new: "新しいエージェントリンク", agent_group: "グループ", agent_name: "名前", agent_role: "権限", agent_create: "リンクを作る", agent_once: "今コピーしてください。表示は一度だけです。そのAIだけに渡してください。", revoke: "無効にする", app_guides: "アプリごとの参加方法",
     guard_h: "🛡️ 料金の安全装置", guard_p: "Hanbang が自分からAIを呼ぶことはありません。人のメッセージだけが呼び出しを始めます。下の上限で料金の暴走を防ぎます。",
+    rc_h: "復旧コードを保存してください", rc_p: "設定パスワードを忘れても、このコードがあれば保存したAIキーをもう一度開けます。パスワード管理アプリやメモに保存してください。表示はここだけです。", rc_saved: "保存しました", rc_locked_h: "保存したキーがロックされています", rc_locked_p: "設定パスワード(ADMIN_KEY)が変わったため、以前保存したキーを開けません。インストール時に保存した復旧コードを入れてください。コードがなければキーを入れ直してください。", rc_unlock: "キーのロックを解除", rc_bad: "復旧コードが一致しません。", rc_many: "試行回数が多すぎます。1時間後に試してください。", g_tele: "匿名のインストール統計を送る(国とバージョンのみ、1日1回)", g_len: "答えの長さ", len_auto: "自動(レポートや詳しくと頼むと長く)", len_short: "いつも短く", len_long: "いつも長く",
     g_daily: "1日のAI呼び出し数(全体)", g_hour: "グループごとの1時間のAI返信数", g_round: "1回に答えるAIの数", g_user: "1人あたり10分の呼び出し数", g_leader: "リーダーモード(AI3つ以上、呼び出し+2)", g_push: "LINE 有料プッシュメッセージ",
     on_l: "オン", off_l: "オフ", usage_h: "今日のAI呼び出し", week: "· 直近7日:", calls: "回", tok: "トークン 入力/出力", usage_none: "今日はまだAI呼び出しがありません。",
   },
 };
 
 const APP_CARDS = {
-  sk: { en: ["Press \"Create the Slack app\" below → pick your workspace → Next → Create (everything is filled in for you)", "Press Install to Workspace → Allow", "OAuth & Permissions: copy the Bot User OAuth Token (xoxb-…) below. Basic Information: copy the Signing Secret below", "Press Connect, then send the claim message it shows to the Hanbang app in a direct message", "In any channel, type /invite @Hanbang: it connects by itself. Talk normally: \"claude, …\" or \"everyone, …\""],
-        ko: ["아래 \"Slack 앱 만들기\" → 워크스페이스 선택 → Next → Create (설정은 다 채워져 있어요)", "Install to Workspace → 허용", "OAuth & Permissions 의 Bot User OAuth Token(xoxb-…)과 Basic Information 의 Signing Secret 을 아래에 붙여넣기", "연결하기 → 나온 claim 메시지를 Slack에서 Hanbang 앱에게 1:1로 보내기", "쓰고 싶은 채널에서 /invite @Hanbang → 자동 연결. 평소처럼 \"claude, …\" \"everyone, …\" 라고 말하면 돼요"],
-        ja: ["下の「Slack アプリを作る」→ ワークスペースを選ぶ → Next → Create(設定は入力済み)", "Install to Workspace → 許可", "OAuth & Permissions の Bot User OAuth Token(xoxb-…)と Basic Information の Signing Secret を下に貼る", "接続する → 表示された claim メッセージを Slack で Hanbang アプリに1対1で送る", "使いたいチャンネルで /invite @Hanbang → 自動で接続。「claude, …」「everyone, …」と普通に話せます"] },
+  sk: { en: ["Press \"Create the Slack app\" below → pick your workspace → Next → Create (everything is filled in for you)", "Press Install to Workspace → Allow", "OAuth & Permissions: copy the Bot User OAuth Token (xoxb-…) below. Basic Information: copy the Signing Secret below", "Press Connect, then send the claim message it shows to the Hanbang app in a direct message", "In any channel, type /invite @Hanbang: it connects by itself. Talk normally: \"claude, …\" or \"everyone, …\"", "Company Slack: if you see \"Request to Install\" instead of Install, your workspace admin must approve the app first (Slack sends them the request). No admin nearby? Make a free workspace of your own at slack.com/get-started and use it there"],
+        ko: ["아래 \"Slack 앱 만들기\" → 워크스페이스 선택 → Next → Create (설정은 다 채워져 있어요)", "Install to Workspace → 허용", "OAuth & Permissions 의 Bot User OAuth Token(xoxb-…)과 Basic Information 의 Signing Secret 을 아래에 붙여넣기", "연결하기 → 나온 claim 메시지를 Slack에서 Hanbang 앱에게 1:1로 보내기", "쓰고 싶은 채널에서 /invite @Hanbang → 자동 연결. 평소처럼 \"claude, …\" \"everyone, …\" 라고 말하면 돼요", "회사 Slack에서 Install 대신 \"Request to Install\"이 보이면 워크스페이스 관리자가 먼저 승인해야 해요(Slack이 관리자에게 요청을 보내요). 관리자 승인이 어렵다면 slack.com/get-started 에서 무료 워크스페이스를 직접 만들어 쓰세요"],
+        ja: ["下の「Slack アプリを作る」→ ワークスペースを選ぶ → Next → Create(設定は入力済み)", "Install to Workspace → 許可", "OAuth & Permissions の Bot User OAuth Token(xoxb-…)と Basic Information の Signing Secret を下に貼る", "接続する → 表示された claim メッセージを Slack で Hanbang アプリに1対1で送る", "使いたいチャンネルで /invite @Hanbang → 自動で接続。「claude, …」「everyone, …」と普通に話せます", "会社の Slack で Install の代わりに「Request to Install」と出たら、ワークスペース管理者の承認が先に必要です。難しければ slack.com/get-started で自分用の無料ワークスペースを作って使ってください"] },
   tg: { en: ["In Telegram, open @BotFather → /newbot → type a name, then a username ending in \"bot\" → copy the token it sends", "Paste the token below → Connect", "Press \"Open Telegram → press Start\": you become the owner", "Press \"Add the bot to a group\" and pick a group: it connects by itself"],
         ko: ["텔레그램에서 @BotFather → /newbot → 이름 입력 → 끝이 bot 인 아이디 입력 → 받은 토큰 복사", "아래에 토큰 붙여 넣기 → 연결하기", "\"텔레그램 열기 → 시작\" 버튼을 누르면 주인으로 등록돼요", "\"그룹에 봇 넣기\" 버튼으로 그룹을 고르면 자동으로 연결돼요"],
         ja: ["Telegram で @BotFather → /newbot → 名前を入力 → 末尾が bot のユーザー名を入力 → 届いたトークンをコピー", "下にトークンを貼る → 接続する", "「Telegram を開く → 開始」を押すとオーナーになります", "「ボットをグループに追加」でグループを選ぶと自動で接続されます"] },
@@ -484,7 +550,7 @@ function renderPage(sess, st) {
   const t = TXT[lang] || TXT.en;
   const ais = CATALOG.map((a) => ({
     id: a.id, label: a.label, maker: a.maker, kind: a.kind, keyField: a.keyField, modelField: a.modelField, base: a.base || "",
-    prefix: a.prefix || "", keyUrl: a.keyUrl || "", free: !!a.free, web: !!a.web, steps: a[lang] || a.en,
+    prefix: a.prefix || "", keyUrl: a.keyUrl || "", free: !!a.free, web: !!a.web, steps: a[lang] || a.en, warn: a.warn ? a.warn[lang] || a.warn.en : "",
     nick: "", role: ROLES[a.id] ? ROLES[a.id][lang] || ROLES[a.id].en : "",
     ex: EXAMPLES[a.id] ? { q: EXAMPLES[a.id].q[lang] || EXAMPLES[a.id].q.en, a: EXAMPLES[a.id].a[lang] || EXAMPLES[a.id].a.en } : null,
     svg: avatarSvg(a.kind === "app" ? "app" : a.id, 64, a.label),
@@ -498,7 +564,7 @@ function renderPage(sess, st) {
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${t.title}</title><style>${CSS}</style></head><body>
 <header><div class="brand">${lang === "ko" ? `한방 <span class=mut style="font-weight:500">Hanbang</span>` : "Hanbang"}</div><div class="hb"><a href="/admin/room" style="background:#5b3fd6;color:#fff;text-decoration:none;font-weight:600;padding:8px 14px;border-radius:10px">${lang === "ko" ? "채팅방 열기" : lang === "ja" ? "チャットを開く" : "Open chat room"}</a><select id="lg" aria-label="Language"><option value="en"${lang === "en" ? " selected" : ""}>English</option><option value="ja"${lang === "ja" ? " selected" : ""}>日本語</option><option value="ko"${lang === "ko" ? " selected" : ""}>한국어</option></select><button id="lo" class="ghost">${t.logout}</button></div></header>
-<main><div id="intro"><h1>${t.title}</h1><p class="sub">${t.sub}</p></div><ol id="stepper"></ol><section id="panel"></section>
+<main><div id="intro"><h1>${t.title}</h1><p class="sub">${t.sub}</p></div><ol id="stepper"></ol><div id="rec"></div><section id="panel"></section>
 <nav class="nav"><button id="prev" class="ghost">${t.prev}</button><button id="next" class="pri">${t.next}</button></nav></main>
 <div id="sheet" class="sheet" hidden><div class="sheet-in" id="sheet-in"></div></div>
 <script>const D=${JSON.stringify(data).replace(/</g, "\\u003c")};${JS}</script></body></html>`;
@@ -565,7 +631,13 @@ $("#prev").onclick=()=>go(step-1);$("#next").onclick=()=>{if(step===T.steps.leng
 $("#lo").onclick=async()=>{await api("/admin/logout");location.reload()};$("#lg").onchange=async e=>{await api("/admin/lang",{lang:e.target.value});location.reload()};
 const badge=a=>a.kind==="app"?'<span class="tag">'+esc(a.steps[a.steps.length-1])+"</span>":(on(a)?'<span class="tag ok">✓ '+T.badge_on+"</span>":F(a.keyField).set?'<span class="tag">'+T.badge_off+"</span>":'<span class="tag">'+T.badge_key+"</span>")+(a.free?'<span class="tag">'+T.badge_free+"</span>":'<span class="tag pay">'+T.badge_paid+"</span>")+(a.web?'<span class="tag">'+T.badge_web+"</span>":"");
 function card(a){return '<button class="ai'+(on(a)?" sel":"")+'" data-id="'+a.id+'">'+a.svg+"<div><b>"+esc(a.label)+'</b><span class="nick">'+esc(a.maker)+'</span><div class="role">'+esc(a.role)+"</div>"+badge(a)+(a.ex?'<span class="tag ex">▶ '+T.ex_btn+"</span>":"")+"</div></button>"}
-function render(){const P=$("#panel");
+function recBox(){const R=$("#rec");if(!R)return;
+if(S.locked){R.innerHTML='<div class="box" style="border-color:#c0392b"><b>'+esc(T.rc_locked_h)+'</b><p class="mut">'+esc(T.rc_locked_p)+'</p><input id="rc-in" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" spellcheck="false"><div class="row"><button class="pri" id="rc-go">'+esc(T.rc_unlock)+'</button><span class="r" id="rc-r"></span></div></div>';
+ $("#rc-go").onclick=async()=>{const r=await api("/admin/recover",{code:$("#rc-in").value});if(r.ok){S=r.state;render();stepper()}else $("#rc-r").textContent=r.error==="too_many"?T.rc_many:T.rc_bad};return}
+if(S.recovery){R.innerHTML='<div class="box" style="border-color:#e0a100;background:rgba(255,194,61,.12)"><b>🔑 '+esc(T.rc_h)+'</b><p class="mut">'+esc(T.rc_p)+'</p><p style="font:600 18px ui-monospace,monospace;letter-spacing:1px;user-select:all">'+esc(S.recovery)+'</p><div class="row"><button class="pri" id="rc-ok">'+esc(T.rc_saved)+"</button></div></div>";
+ $("#rc-ok").onclick=async()=>{const r=await api("/admin/recovery_saved");if(r.ok){S=r.state;recBox()}};return}
+R.innerHTML=""}
+function render(){recBox();const P=$("#panel");
 if(step===0){const PFS=S.platforms;P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.apps_h+'</h2><p class="mut">'+T.apps_p+"</p>"+
 pfCard("sk","Slack",PFS.sk,"",[["SLACK_BOT_TOKEN",T.f_sktok,"secret"],["SLACK_SIGNING_SECRET",T.f_sksec,"secret"]])+pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[["TG_TOKEN",T.f_tgtok,"secret"]])+
 pfCard("dc","Discord",PFS.dc,"",[["DISCORD_APP_ID",T.f_app,"plain"],["DISCORD_PUBLIC_KEY",T.f_pub,"plain"],["DISCORD_BOT_TOKEN",T.f_bot,"secret"]])+
@@ -594,13 +666,13 @@ return '<div class="pf"><h3><span>'+name+" "+(extra?'<span class="mut" style="fo
 fields.map(([k,l,kind])=>'<label>'+esc(l)+(F(k).set?' <span class="tag ok">✓ '+esc(F(k).hint||"")+"</span>":"")+'<input id="v-'+k+'" '+(kind==="secret"?'type="password" autocomplete="off"':'value="'+esc(F(k).value||"")+'"')+"></label>").join("")+
 (fields.length?'<div class="row"><button data-s="'+fields[0][0]+'" data-also="'+fields.slice(1).map(f=>f[0]).join(",")+'">'+T.save+'</button><button class="pri" data-act="'+pf+'">'+T.activate+'</button><span class="r" id="r-'+fields[0][0]+'"></span></div><div id="act-'+pf+'"></div>':"")+"</div>"}
 function guardBox(){const g=k=>F(k).value;const inp=(k,l)=>'<label>'+esc(l)+'<input id="v-'+k+'" inputmode="numeric" value="'+esc(g(k))+'"></label>';const sel=(k,l,opts)=>'<label>'+esc(l)+'<select id="v-'+k+'">'+opts.map(([v,t])=>'<option value="'+v+'"'+(g(k)===v?" selected":"")+">"+esc(t)+"</option>").join("")+"</select></label>";
-return '<div class="guard"><b>'+T.guard_h+'</b><p class="mut" style="margin:4px 0 6px">'+T.guard_p+'</p><div class="gg">'+inp("DAILY_AI_CALLS",T.g_daily)+inp("MAX_AI_REPLIES_PER_HOUR",T.g_hour)+inp("MAX_AIS_PER_ROUND",T.g_round)+inp("ROUNDS_PER_USER_10MIN",T.g_user)+sel("LEADER",T.g_leader,[["on",T.on_l],["off",T.off_l]])+sel("LINE_ALLOW_PUSH",T.g_push,[["0",T.off_l],["1",T.on_l]])+'</div><div class="row"><button class="pri" data-s="DAILY_AI_CALLS" data-also="MAX_AI_REPLIES_PER_HOUR,MAX_AIS_PER_ROUND,ROUNDS_PER_USER_10MIN,LEADER,LINE_ALLOW_PUSH">'+T.save+'</button><span class="r" id="r-DAILY_AI_CALLS"></span></div>'+
+return '<div class="guard"><b>'+T.guard_h+'</b><p class="mut" style="margin:4px 0 6px">'+T.guard_p+'</p><div class="gg">'+inp("DAILY_AI_CALLS",T.g_daily)+inp("MAX_AI_REPLIES_PER_HOUR",T.g_hour)+inp("MAX_AIS_PER_ROUND",T.g_round)+inp("ROUNDS_PER_USER_10MIN",T.g_user)+sel("LEADER",T.g_leader,[["on",T.on_l],["off",T.off_l]])+sel("LINE_ALLOW_PUSH",T.g_push,[["0",T.off_l],["1",T.on_l]])+sel("ANSWER_LENGTH",T.g_len,[["auto",T.len_auto],["short",T.len_short],["long",T.len_long]])+sel("TELEMETRY",T.g_tele,[["on",T.on_l],["off",T.off_l]])+'</div><div class="row"><button class="pri" data-s="DAILY_AI_CALLS" data-also="MAX_AI_REPLIES_PER_HOUR,MAX_AIS_PER_ROUND,ROUNDS_PER_USER_10MIN,LEADER,LINE_ALLOW_PUSH,ANSWER_LENGTH,TELEMETRY">'+T.save+'</button><span class="r" id="r-DAILY_AI_CALLS"></span></div>'+
 "<p style=margin-top:10px><b>"+T.usage_h+"</b> "+T.week+" "+S.week+"</p>"+(S.usage.length?'<table class="ut">'+S.usage.map(u=>"<tr><td>"+esc((D.ais.find(a=>a.id===u.provider)||{label:F("CUSTOM"+u.provider.slice(-1)+"_NAME").value||u.provider}).label)+"</td><td>"+u.calls+" "+T.calls+"</td><td>"+u.in_tok+" / "+u.out_tok+" "+T.tok+"</td></tr>").join("")+"</table>":'<p class="mut">'+T.usage_none+"</p>")+"</div>"}
 function sheet(h){$("#sheet-in").innerHTML=h+'<div class="row" style="justify-content:flex-end"><button id="cl">'+T.close+"</button></div>";$("#sheet").hidden=false;$("#cl").onclick=closeSheet;wire($("#sheet-in"))}
 function closeSheet(){$("#sheet").hidden=true;render();stepper()}
 $("#sheet").onclick=e=>{if(e.target.id==="sheet")closeSheet()};
 function openAI(a){const ID=a.id.toUpperCase(),f=F(a.keyField),paused=F("OFF_"+ID).value==="1";
-sheet('<div class="hero">'+a.svg+"<div><h2>"+esc(a.label)+' <span class="mut" style="font-size:14px">'+esc(a.maker)+'</span></h2><div class="mut">'+esc(a.role)+"</div>"+(f.set?'<span class="tag ok">✓ '+(f.from==="file"?T.set_file:T.set_page)+" · "+esc(f.hint)+"</span>":"")+'</div></div>'+(a.ex?'<h3>'+T.ex_h+'</h3><div class="chat"><div class="me"><small>'+T.you+"</small>"+esc(a.ex.q)+'</div><div class="bot">'+a.svg.replace(/width="64" height="64"/,'width="28" height="28"')+"<div><small>"+esc(a.label)+"</small>"+esc(a.ex.a)+'</div></div><p class="mut" style="font-size:12px;margin:6px 0 0">'+T.ex_note+"</p></div>":"")+'<p class="box cost" style="font-size:13px">💳 '+T.cost_card+'</p><h3>'+T.how+'</h3><a href="'+a.keyUrl+'" target="_blank" rel="noopener">'+T.where+": "+esc(a.keyUrl.replace("https://",""))+' ↗</a><ol class="steps">'+a.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol><label>"+T.key+'<input type="password" id="v-'+a.keyField+'" placeholder="'+esc(a.prefix)+'…" autocomplete="off" spellcheck="false"></label><label>'+T.model+'<input id="v-'+a.modelField+'" list="ml-'+a.modelField+'" value="'+esc(F(a.modelField).value)+'"><datalist id="ml-'+a.modelField+'"></datalist></label>'+(a.kind==="chat"?'<details><summary>'+T.adv+"</summary><label>"+T.base+'<input id="v-BASE_'+ID+'" value="'+esc(F("BASE_"+ID).value)+'" placeholder="'+esc(a.base)+'"></label></details>':"")+'<div class="row"><button data-t="'+a.keyField+'" data-m="'+a.modelField+'" data-b="BASE_'+ID+'">'+T.test+'</button><button class="pri" data-s="'+a.keyField+'" data-also="'+a.modelField+(a.kind==="chat"?",BASE_"+ID:"")+'">'+T.save+"</button>"+(f.set?'<button data-pause="'+ID+'">'+(paused?T.resume:T.pause)+"</button>":"")+(f.from==="page"?'<button data-c="'+a.keyField+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+a.keyField+'"></span></div>')}
+sheet('<div class="hero">'+a.svg+"<div><h2>"+esc(a.label)+' <span class="mut" style="font-size:14px">'+esc(a.maker)+'</span></h2><div class="mut">'+esc(a.role)+"</div>"+(f.set?'<span class="tag ok">✓ '+(f.from==="file"?T.set_file:T.set_page)+" · "+esc(f.hint)+"</span>":"")+'</div></div>'+(a.ex?'<h3>'+T.ex_h+'</h3><div class="chat"><div class="me"><small>'+T.you+"</small>"+esc(a.ex.q)+'</div><div class="bot">'+a.svg.replace(/width="64" height="64"/,'width="28" height="28"')+"<div><small>"+esc(a.label)+"</small>"+esc(a.ex.a)+'</div></div><p class="mut" style="font-size:12px;margin:6px 0 0">'+T.ex_note+"</p></div>":"")+(a.warn?'<p class="box" style="font-size:13px;border-color:#e0a100;background:rgba(255,194,61,.12)">'+esc(a.warn)+"</p>":"")+'<p class="box cost" style="font-size:13px">💳 '+T.cost_card+'</p><h3>'+T.how+'</h3><a href="'+a.keyUrl+'" target="_blank" rel="noopener">'+T.where+": "+esc(a.keyUrl.replace("https://",""))+' ↗</a><ol class="steps">'+a.steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol><label>"+T.key+'<input type="password" id="v-'+a.keyField+'" placeholder="'+esc(a.prefix)+'…" autocomplete="off" spellcheck="false"></label><label>'+T.model+'<input id="v-'+a.modelField+'" list="ml-'+a.modelField+'" value="'+esc(F(a.modelField).value)+'"><datalist id="ml-'+a.modelField+'"></datalist></label>'+(a.kind==="chat"?'<details><summary>'+T.adv+"</summary><label>"+T.base+'<input id="v-BASE_'+ID+'" value="'+esc(F("BASE_"+ID).value)+'" placeholder="'+esc(a.base)+'"></label></details>':"")+'<div class="row"><button data-t="'+a.keyField+'" data-m="'+a.modelField+'" data-b="BASE_'+ID+'">'+T.test+'</button><button class="pri" data-s="'+a.keyField+'" data-also="'+a.modelField+(a.kind==="chat"?",BASE_"+ID:"")+'">'+T.save+"</button>"+(f.set?'<button data-pause="'+ID+'">'+(paused?T.resume:T.pause)+"</button>":"")+(f.from==="page"?'<button data-c="'+a.keyField+'">'+T.clear+"</button>":"")+'<span class="r" id="r-'+a.keyField+'"></span></div>')}
 function openCustom(n){const p="CUSTOM"+n+"_",f=F(p+"KEY");sheet('<div class="hero">'+D.customSvg+"<div><h2>"+esc(F(p+"NAME").value||T.custom_h)+'</h2><div class="mut">'+T.custom_p+"</div></div></div><label>"+T.name+'<input id="v-'+p+'NAME" value="'+esc(F(p+"NAME").value)+'" placeholder="예: 라마"></label><label>'+T.base+'<input id="v-'+p+'BASE" value="'+esc(F(p+"BASE").value)+'" placeholder="https://openrouter.ai/api/v1"></label><label>'+T.key+'<input type="password" id="v-'+p+'KEY" autocomplete="off"></label><label>'+T.model+'<input id="v-'+p+'MODEL" list="ml-'+p+'MODEL" value="'+esc(F(p+"MODEL").value)+'"><datalist id="ml-'+p+'MODEL"></datalist></label><div class="row"><button data-t="'+p+'KEY" data-m="'+p+'MODEL" data-b="'+p+'BASE">'+T.test+'</button><button class="pri" data-s="'+p+'KEY" data-also="'+p+"NAME,"+p+"BASE,"+p+'MODEL">'+T.save+"</button>"+(f.set?'<button data-c="'+p+'KEY">'+T.clear+"</button>":"")+'<span class="r" id="r-'+p+'KEY"></span></div>')}
 const val=k=>{const e=document.getElementById("v-"+k);return e?e.value:""};
 function out(k,ok,m){const e=document.getElementById("r-"+k);if(e){e.className="r "+(ok?"ok":"bad");e.textContent=m}}
@@ -665,11 +737,12 @@ async function passwordLogin(req, env, url) {
   }
   const lang = ["en", "ja", "ko"].includes(f.get("lang")) ? f.get("lang") : "en";
   const s = rand(24);
-  await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)").bind(await sha256(s), lang, now() + SESSION_TTL).run();
+  await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)").bind(await sha256(s), lang, now() + PW_SESSION_TTL).run();
   await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'login_ok', '', ?)").bind(now()).run();
+  if (req.cf && /^[A-Z]{2}$/.test(req.cf.country || "")) await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('country', ?)").bind(req.cf.country).run();
   const next = /^\/admin(\/room)?$/.test(String(f.get("next") || "")) ? String(f.get("next")) : "/admin";
   return new Response(null, { status: 303, headers: { location: next, "cache-control": "no-store",
-    "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL}` } });
+    "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${PW_SESSION_TTL}` } });
 }
 // Compare hashes so the time taken does not depend on how much of the password was right.
 async function safeEqHash(a, b) { const x = await sha256(a), y = await sha256(b); let d = 0; for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i); return d === 0; }

@@ -1,6 +1,6 @@
 {
   "name": "hanbang",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "description": "Every AI assistant in one group chat: your own web room, Slack, Discord or Telegram. Self-hosted on your free Cloudflare account.",
   "license": "MIT",
@@ -10,7 +10,7 @@
   "cloudflare": {
     "bindings": {
       "ADMIN_KEY": {
-        "description": "**Your setup password.** Make one up (8+ characters) and write it down: you type it to open your Hanbang setup page. It also locks the API keys you save, so **do not change it later**."
+        "description": "**Your setup password.** Make one up (8+ characters) and write it down: you type it to open your Hanbang setup page. It also locks the API keys you save; the setup page shows a recovery code once, so a forgotten password can be replaced."
       },
       "DB": {
         "description": "Hanbang's own database (messages, settings, encrypted keys). Created for you; keep the default name."

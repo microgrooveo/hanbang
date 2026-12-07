@@ -2,6 +2,23 @@
 
 Check in this order: `deploy.sh status <dir>` → the symptom below → `npx wrangler tail` in `<dir>` while sending a test message (shows live logs and errors).
 
+## Deploy button: stuck during install
+
+- **"Connect GitHub" / "Connect a Git account" step:** Cloudflare copies Hanbang into a GitHub repo of yours. Sign in to GitHub (free) when it asks, allow the Cloudflare app, and pick "Create a private repository".
+- **The `ADMIN_KEY` box:** this is a password you make up now (8+ characters). It is not a key from any website. Write it down.
+- **Build failed:** open the deployment's build log. "Authentication error" or "account not verified" means the Cloudflare account e-mail is not verified yet: verify it, then press Retry build. Anything else: press Retry build once; if it fails again, open an issue with the last 20 lines of the log.
+- **Deployed, but the page says "No setup password":** the `ADMIN_KEY` box was left empty. Workers & Pages → your worker → Settings → Variables and Secrets → Add → Secret, name `ADMIN_KEY`, a password of 8+ characters → Deploy.
+- **Where is my address?** Workers & Pages → your worker → the `….workers.dev` link at the top. Open it, sign in with your setup password, and the chat room opens. Add it to your phone's Home Screen.
+- **The first page takes a few seconds:** the database tables are made on the first visit. Reload once.
+
+## Forgot the setup password
+
+Set a new `ADMIN_KEY` (Workers & Pages → your worker → Settings → Variables and Secrets → `ADMIN_KEY` → Edit → Deploy). Sign in with the new password. The setup page says the saved keys are locked: enter the recovery code it showed you when you installed. No code? Enter your AI keys again.
+
+## Updates
+
+Deploy-button installs update themselves once a week (GitHub repo → Actions → "Update Hanbang"). Press "Run workflow" there to update now. If the Actions tab says workflows are disabled, press "Enable" once. GitHub pauses scheduled workflows in repos with no activity for 60 days: running it once by hand turns it back on.
+
 ## The bot ignores "클로드 …" but answers /help
 Privacy mode is on. @BotFather → `/setprivacy` → the bot → Disable. Then remove the bot from the group and add it again (Telegram applies the change on re-join). Making the bot a group admin also works.
 

@@ -40,7 +40,9 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS sessions ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, lang TEXT NOT NULL DEFAULT 'en', exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )",
   "CREATE TABLE IF NOT EXISTS usage ( day TEXT NOT NULL, provider TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, provider) )",
   "CREATE TABLE IF NOT EXISTS seen_events ( id TEXT PRIMARY KEY, ts INTEGER NOT NULL )",
-  "CREATE TABLE IF NOT EXISTS people ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )"
+  "CREATE TABLE IF NOT EXISTS people ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )",
+  "CREATE TABLE IF NOT EXISTS photos ( id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL, who TEXT, ts INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS push_subs ( endpoint TEXT PRIMARY KEY, chat_id TEXT NOT NULL, who TEXT NOT NULL, ts INTEGER NOT NULL )"
   ];
 let schemaReady = false;
 export async function ensureSchema(env, force = false) {
@@ -96,7 +98,45 @@ export async function audit(env, chatId, actor, action, detail) {
 export async function saveMsg(env, chatId, who, t, source, tgId) {
   const r = await env.DB.prepare("INSERT INTO messages (chat_id, who, text, source, tg_msg_id, ts) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(chatId, who, String(t).slice(0, 8000), source, tgId, now()).run();
+  if (String(chatId).startsWith("wb:") && source !== "sys") await notifyRoom(env, chatId, who).catch(() => {});
   return r.meta ? r.meta.last_row_id : null;
+}
+
+// ---------- Web push (VAPID) ----------
+// No message text is sent through the push service: the push only wakes the phone, and the app's service
+// worker then fetches what to show from this Worker with the person's own cookie.
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+async function vapid(env) {
+  const saved = await getSetting(env, "vapid");
+  if (saved) return JSON.parse(saved);
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const v = { pub: b64u(await crypto.subtle.exportKey("raw", kp.publicKey)), jwk: await crypto.subtle.exportKey("jwk", kp.privateKey) };
+  await env.DB.prepare("INSERT OR IGNORE INTO settings (k, v) VALUES ('vapid', ?)").bind(JSON.stringify(v)).run();
+  return JSON.parse(await getSetting(env, "vapid"));
+}
+export async function vapidPublicKey(env) { try { return (await vapid(env)).pub; } catch { return ""; } }
+async function pushOne(env, endpoint, v) {
+  const aud = new URL(endpoint).origin;
+  const enc = (o) => b64u(ENC.encode(JSON.stringify(o)));
+  const head = `${enc({ typ: "JWT", alg: "ES256" })}.${enc({ aud, exp: now() + 12 * 3600, sub: "https://github.com/microgrooveo/hanbang" })}`;
+  const key = await crypto.subtle.importKey("jwk", v.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, ENC.encode(head));
+  const r = await fetch(endpoint, { method: "POST", headers: { authorization: `vapid t=${head}.${b64u(sig)}, k=${v.pub}`, ttl: "86400", urgency: "high", "content-length": "0" }, signal: AbortSignal.timeout(5000) });
+  if (r.status === 404 || r.status === 410) await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(endpoint).run();
+  return r.status;
+}
+// New message in a web room: wake everyone subscribed to it, except the author and people who have it open.
+export async function notifyRoom(env, chatId, author) {
+  const subs = await env.DB.prepare("SELECT endpoint, who FROM push_subs WHERE (chat_id = ? OR chat_id = '*') AND who != ?").bind(chatId, author === "Owner" ? "Owner" : String(author)).all();
+  const list = subs.results || [];
+  if (!list.length) return;
+  const v = await vapid(env);
+  const seen = {};
+  for (const s of list) {
+    if (!(s.who in seen)) { const x = await getSetting(env, `seen:${s.who}`); seen[s.who] = x ? Number(x) : 0; }
+    if (now() - seen[s.who] < 30) continue; // has the room open right now
+    await pushOne(env, s.endpoint, v).catch(() => {});
+  }
 }
 
 // A new one-time code that makes whoever sends it on that platform the owner there.
@@ -129,6 +169,29 @@ export async function decideApproval(env, id, status, by, chatId) {
   const chat = await env.DB.prepare("SELECT lang FROM chats WHERE chat_id = ?").bind(a.chat_id).first();
   await saveMsg(env, a.chat_id, "Hanbang", L(chat ? chat.lang : "en").apv_sys({ id: a.id, agent: a.agent, status }), "sys", null);
   return { ok: true, a, status };
+}
+
+// ---------- anonymous install stats (owner can turn off: setup page → spending guard → "Send anonymous install stats") ----------
+// Sends at most once a day: a random install id, the owner's country (as Cloudflare saw it when the owner signed in),
+// the version and which chat apps are connected. Never names, messages, keys or addresses.
+export const STATS_URL = "https://hanbang-stats.pages.dev/ping";
+export async function maybePing(env, version) {
+  try {
+    if (String(env.TELEMETRY || "on") === "off" || !env.DB) return;
+    const g = async (k) => { const r = await env.DB.prepare("SELECT v FROM settings WHERE k = ?").bind(k).first(); return r ? r.v : null; };
+    const last = Number(await g("stats_last") || 0);
+    if (now() - last < 23 * 3600) return;
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('stats_last', ?)").bind(String(now())).run();
+    let id = await g("install_id");
+    if (!id) { id = randomKey(18); await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('install_id', ?)").bind(id).run(); }
+    const apps = [];
+    if (env.TG_TOKEN) apps.push("tg");
+    if (env.DISCORD_BOT_TOKEN) apps.push("dc");
+    if (env.LINE_CHANNEL_TOKEN) apps.push("ln");
+    if (await env.DB.prepare("SELECT 1 FROM chats WHERE chat_id LIKE 'wb:%' LIMIT 1").first()) apps.push("wb");
+    await fetch(env.STATS_URL || STATS_URL, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, v: version, c: (await g("country")) || "", apps }), signal: AbortSignal.timeout(5000) });
+  } catch (e) { console.log("stats", String(e.message || e)); }
 }
 
 // ---------- AI egress ----------

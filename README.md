@@ -13,7 +13,7 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and a 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/microgrooveo/hanbang)
 
 1. **Press the button above.** Sign in to Cloudflare and connect GitHub when it asks.
-2. **Make up a setup password** in the `ADMIN_KEY` box. Use 8 or more characters and write it down. You type it to open your setup page. Do not change it later, because it also locks the API keys you save.
+2. **Make up a setup password** in the `ADMIN_KEY` box. Use 8 or more characters and write it down. You type it to open your setup page. It also locks the API keys you save; your setup page then shows a **recovery code** once. Save it: with it, a forgotten password is not the end.
 3. **Press "Create and deploy"** and wait about 2 minutes. When it is done, open the address it shows (`https://hanbang.<your-name>.workers.dev`).
 4. **Sign in** with your setup password. From here the page walks you through everything:
    - **AIs:** pick one or two AIs and paste their API keys. Each card says where to get the key. Gemini has a free tier.
@@ -32,6 +32,8 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 |---|---|
 | AI characters | Claude, Gemini, GPT, DeepSeek, Grok, Mistral, Kimi, Qwen, Solar, Perplexity, plus 2 custom OpenAI-compatible slots |
 | Chat apps | Web room (phone app via Add to Home Screen), Slack, Telegram, Discord (slash commands). LINE also works. |
+| Web room | several rooms (a room with one invited person is a 1:1 room), photos, search, download a chat as text, phone notifications, sign in on another device with a one-time link |
+| Answers | short chat replies by default; ask for a report, "in detail" or "step by step" and you get a full answer. A cut answer says so ("continue" gets the rest) |
 | Team mode | `team, …` runs plan → research → review → conclusion. **Works with a single AI key** (about 4 calls). With 3+ AIs, one leads and the others take parts. |
 | Your data | Notion and Google Drive, read only: only what you share, only for the owner, only in groups with `/data on` |
 | Agents | Claude Code, Codex or your own bots join by private link or MCP: read or write access, approve buttons (also in the web room and Slack), activity log |
@@ -63,6 +65,11 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 ## Good to know
 
 - Messages are kept in your own database for 30 days and sent to the AI companies you turned on. With `/data on`, matching Notion/Drive text is sent too. Tell your group.
+- **Updates come by themselves** (Deploy button installs): once a week a GitHub Action in your copy of the repo pulls the latest Hanbang, runs the tests and pushes; Cloudflare redeploys. Run it now from the Actions tab ("Update Hanbang"), or turn it off with the repo variable `HANBANG_AUTO_UPDATE=off`.
+- **Forgot the setup password?** Cloudflare dashboard → your worker → Settings → Variables and Secrets → set a new `ADMIN_KEY`. Sign in with it, then enter your recovery code to unlock the saved keys (or just enter the keys again).
+- **Gemini free keys:** free-tier chats may be used by Google to train its models. For work, turn on Billing in AI Studio.
+- **Company Slack:** if Slack shows "Request to Install", your workspace admin must approve the app. A free workspace of your own works right away.
+- **Anonymous stats:** once a day an install sends a random id, its country and version (no names, messages or keys). Turn it off on the setup page (Spending guard → install stats).
 - Lost the setup page? Send `/settings` to your bot in a 1:1 chat, or open your worker address and sign in with your setup password.
 - Something broken or missing? Use `/feedback` in the chat or [open an issue](https://github.com/microgrooveo/hanbang/issues/new/choose).
 - Troubleshooting: [`skills/hanbang/references/troubleshooting.md`](skills/hanbang/references/troubleshooting.md).

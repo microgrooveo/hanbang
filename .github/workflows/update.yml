@@ -1,0 +1,37 @@
+# Keeps your Hanbang up to date (installs made with the "Deploy to Cloudflare" button).
+# Once a week it copies the latest Hanbang into this repo, runs the tests and pushes;
+# Cloudflare then redeploys your Worker by itself. Your keys, chats and settings stay as they are
+# (they live in your database, not in this repo).
+# Turn it off: Settings → Secrets and variables → Actions → Variables → New variable
+#   HANBANG_AUTO_UPDATE = off      (or disable this workflow in the Actions tab)
+# Update right now: Actions tab → "Update Hanbang" → Run workflow.
+name: Update Hanbang
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    if: github.repository != 'microgrooveo/hanbang' && vars.HANBANG_AUTO_UPDATE != 'off'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Get the latest Hanbang
+        run: |
+          git clone --depth 1 https://github.com/microgrooveo/hanbang.git "$RUNNER_TEMP/latest"
+          node "$RUNNER_TEMP/latest/scripts/update.mjs" "$RUNNER_TEMP/latest" .
+      - name: Test before saving
+        run: npm test
+      - name: Save (Cloudflare redeploys on push)
+        run: |
+          git add -A
+          if git diff --cached --quiet; then echo "Already up to date."; exit 0; fi
+          git config user.name "hanbang-update"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update Hanbang to $(node -p "require('./package.json').version")"
+          git push
