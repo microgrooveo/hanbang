@@ -782,6 +782,8 @@ async function requestApproval(env, agent, action) {
       reply_markup: { inline_keyboard: [[{ text: s.apv_yes, callback_data: `apv:${id}:y` }, { text: s.apv_no, callback_data: `apv:${id}:n` }]] },
     });
     if (sent && sent.ok) await env.DB.prepare("UPDATE approvals SET tg_msg_id = ? WHERE id = ?").bind(sent.result.message_id, id).run();
+  } else if (pf === "wb") { // web room: a notice with approve / reject buttons (the room shows them to the owner)
+    await saveMsg(env, agent.chat_id, "Hanbang", `${s.apv_request({ id, agent: agent.name, action: a })}\n[approval:${id}]`, "sys", null);
   } else if (pf === "sk") {
     await PF.slackApprovalMessage(env, agent.chat_id.slice(3), id, s, agent.name, a);
   } else if (pf === "dc") {

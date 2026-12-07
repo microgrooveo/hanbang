@@ -1023,4 +1023,20 @@ await t("setup and room pages: their script parses (no broken buttons)", async (
     for (const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1]);
   }
 });
+await t("web room: an agent asks for approval, the owner approves in the room, the agent sees it", async () => {
+  await roomPost("/admin/room/msgs", { since: 0 });
+  const a = await (await adm2("/admin/agent", { name: "Codex", chat_id: "wb:main", role: "write" })).json();
+  assert.ok(a.ok && a.key, JSON.stringify(a).slice(0, 200));
+  const base = "/a/" + a.key;
+  const ar = await (await call(base + "/approval", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "deploy to production" }) })).json();
+  assert.equal(ar.status, "pending");
+  const m = await (await roomPost("/admin/room/msgs", { since: 0 })).json();
+  const note = m.msgs.find((x) => x.source === "sys" && x.text.includes("[approval:" + ar.id + "]"));
+  assert.ok(note, "the request shows in the room with its buttons");
+  const ok = await (await roomPost("/admin/room/approve", { id: ar.id, ok: true })).json();
+  assert.equal(ok.status, "approved");
+  const st = await (await call(base + "/approval?id=" + ar.id)).json();
+  assert.equal(st.status, "approved");
+  assert.equal((await roomPost("/admin/room/approve", { id: ar.id, ok: true })).status, 409, "a decision cannot be made twice");
+});
 console.log(`\n${pass} passed (v${mod.VERSION})`);
