@@ -24,6 +24,10 @@ MAX_AI_REPLIES_PER_HOUR = "60"  # per group, protects your API bill
 KEEP_DAYS = "30"            # messages older than this are deleted
 FEEDBACK_URL = "https://github.com/microgrooveo/hanbang/issues/new"  # where /feedback links to
 
+# Bangi, the free AI that needs no key: Workers AI in your own account (free daily allowance).
+[ai]
+binding = "AI"
+
 [triggers]
 crons = ["17 3 * * *"]      # daily cleanup of old messages
 

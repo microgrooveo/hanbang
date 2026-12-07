@@ -19,7 +19,8 @@ import { CATALOG, activeAIs, preferredModel } from "./ais.js";
 import { personaLine } from "./avatars.js";
 
 let savedOrigin = "";
-export const VERSION = "0.10.0";
+import { VERSION } from "./core.js";
+export { VERSION };
 const TG_MAX = 4000;
 const MAX_PENDING = 20;
 
@@ -646,7 +647,8 @@ function systemPrompt(p, lang, step = {}) {
 }
 
 const MAX_OUT = 800; // answer length cap per call for chat replies (cost guard)
-const MAX_OUT_LONG = 2400; // when the person asked for a full answer (report, code, step by step …)
+const MAX_OUT_LONG = 2400;
+const smarter = (p) => (p.kind === "gemini" && /flash-lite/.test(p.model || "") && !/preview/.test(p.model) ? String(p.model).replace("flash-lite", "flash") : ""); // when the person asked for a full answer (report, code, step by step …)
 const CUT_NOTE = { en: "\n\n…(cut at the length limit; say \"continue\" for the rest)", ko: "\n\n…(길이 제한으로 잘렸어요. \"계속\"이라고 하면 이어서 써요)", ja: "\n\n…(長さの上限で切れました。「続けて」と言うと続きを書きます)" };
 
 // If a provider says the model does not exist (renamed or retired), switch once to a model this key can use and remember it.
@@ -663,6 +665,9 @@ async function callProvider(env, p, transcript, lang, refs, step = {}) {
     p = { ...p, model: pick };
   }
   try {
+    // A full answer (report, step by step, team conclusion) gets the stronger sibling of a "lite" model,
+    // with a short time limit; if it is slow or missing, the usual fast model answers instead.
+    if (step.long && smarter(p)) { try { return await callProviderOnce(env, { ...p, model: smarter(p) }, transcript, lang, refs, { ...step, timeout: 12000 }); } catch {} }
     return await callProviderOnce(env, p, transcript, lang, refs, step);
   } catch (e) {
     const msg = String((e && e.message) || e);
@@ -705,7 +710,7 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   if (p.kind === "gemini") {
     const r = await postJSON(env, `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:generateContent`,
       { "x-goog-api-key": p.key },
-      { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: OUT * 2, ...geminiThinking(p.model) } });
+      { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: OUT * 2, ...geminiThinking(p.model) } }, step.timeout);
     await recordUsage(env, p, r.usageMetadata && r.usageMetadata.promptTokenCount, r.usageMetadata && r.usageMetadata.candidatesTokenCount);
     const c0 = (r.candidates || [])[0] || {};
     const parts = (c0.content || {}).parts || [];
@@ -721,6 +726,7 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
     for (const item of r.output || []) for (const c of item.content || []) if (c.type === "output_text") out.push(c.text);
     return cut(out.join("").trim(), hit);
   }
+  if (p.kind === "workersai") return cut(...(await workersAI(env, p, sys, user, OUT, lang)));
   if (p.kind === "chat") {
     const r = await postJSON(env, `${String(p.base).replace(/\/+$/, "")}/chat/completions`, { authorization: `Bearer ${p.key}` },
       { model: p.model, max_tokens: OUT, messages: [{ role: "system", content: sys }, { role: "user", content: user }] });
@@ -734,6 +740,32 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   return null;
 }
 
+// Bangi, the free AI: Cloudflare Workers AI in the owner's own account. No key; tries the next model if one is missing.
+async function workersAI(env, p, sys, user, OUT, lang) {
+  if (!env.AI) throw new Error(lang === "ko" ? "Workers AI 연결(AI binding)이 없어요. 최신 버전으로 업데이트해 주세요" : "Workers AI is not connected (no AI binding). Update Hanbang");
+  const models = [...new Set([p.model, ...(p.fallbacks || [])].filter(Boolean))];
+  let last;
+  for (const m of models) {
+    try {
+      const r = await Promise.race([
+        env.AI.run(m, { messages: [{ role: "system", content: sys }, { role: "user", content: user }], max_tokens: OUT }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("timed out after 20 s")), 20000)),
+      ]);
+      const u = r && r.usage || {};
+      await recordUsage(env, p, u.prompt_tokens, u.completion_tokens);
+      const ch = r && r.choices && r.choices[0];
+      let t = typeof (r && r.response) === "string" ? r.response : ch && ch.message ? String(ch.message.content || "") : "";
+      t = t.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      if (t) return [t, ch ? ch.finish_reason === "length" : false];
+      last = new Error("empty answer");
+    } catch (e) {
+      last = e;
+      if (/4006|daily free allocation|neurons/i.test(e.message || "")) throw new Error(lang === "ko" ? "오늘 무료 사용량을 다 썼어요(내일 다시 채워져요). 계속 쓰려면 다른 AI 키를 켜 주세요" : lang === "ja" ? "今日の無料枠を使い切りました(明日また使えます)。続けるには別のAIのキーを入れてください" : "Today's free allowance is used up (it refills tomorrow). Add another AI's key to keep going");
+    }
+  }
+  throw last || new Error("Workers AI failed");
+}
+
 // Gemini 3 models think hard by default ("high"), which is slow for chat. Keep thinking low so answers come fast.
 function geminiThinking(model) {
   const m = String(model || "");
@@ -742,10 +774,10 @@ function geminiThinking(model) {
   return {};
 }
 const AI_TIMEOUT_MS = 25000; // stay inside the 30 s an invocation may keep working after its response
-async function postJSON(env, u, headers, body) {
+async function postJSON(env, u, headers, body, timeout = AI_TIMEOUT_MS) {
   let res;
   try {
-    res = await aiFetch(env, u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }, AI_TIMEOUT_MS);
+    res = await aiFetch(env, u, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }, timeout);
   } catch (e) {
     if (e && (e.name === "TimeoutError" || e.name === "AbortError")) throw new Error("no answer within 25 s (the AI service is slow right now); try again, or pick a faster model in /settings");
     throw e;

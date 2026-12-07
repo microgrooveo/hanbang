@@ -1,4 +1,5 @@
 // Shared helpers used by the worker, the platforms (Telegram, Discord, LINE) and the setup page.
+export const VERSION = "0.11.0"; // keep in step with package.json
 import { L } from "./i18n.js";
 
 export const ENC = new TextEncoder();
@@ -42,7 +43,8 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS seen_events ( id TEXT PRIMARY KEY, ts INTEGER NOT NULL )",
   "CREATE TABLE IF NOT EXISTS people ( token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 )",
   "CREATE TABLE IF NOT EXISTS photos ( id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL, who TEXT, ts INTEGER NOT NULL )",
-  "CREATE TABLE IF NOT EXISTS push_subs ( endpoint TEXT PRIMARY KEY, chat_id TEXT NOT NULL, who TEXT NOT NULL, ts INTEGER NOT NULL )"
+  "CREATE TABLE IF NOT EXISTS push_subs ( endpoint TEXT PRIMARY KEY, chat_id TEXT NOT NULL, who TEXT NOT NULL, ts INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS passkeys ( id TEXT PRIMARY KEY, name TEXT NOT NULL, alg INTEGER NOT NULL, jwk TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0 )"
   ];
 let schemaReady = false;
 export async function ensureSchema(env, force = false) {

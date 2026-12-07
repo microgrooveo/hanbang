@@ -16,11 +16,11 @@ You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and a 
 2. **Make up a setup password** in the `ADMIN_KEY` box. Use 8 or more characters and write it down. You type it to open your setup page. It also locks the API keys you save; your setup page then shows a **recovery code** once. Save it: with it, a forgotten password is not the end.
 3. **Press "Create and deploy"** and wait about 2 minutes. When it is done, open the address it shows (`https://hanbang.<your-name>.workers.dev`).
 4. **Sign in** with your setup password. From here the page walks you through everything:
-   - **AIs:** pick one or two AIs and paste their API keys. Each card says where to get the key. Gemini has a free tier.
+   - **AIs:** **Bangi**, a free AI, is already on: no key, no card. For smarter answers add Claude, Gemini or GPT with their API keys (each card says where; Gemini has a free tier).
    - **Web room:** press **Open chat room** at the top. It works right away, on your computer or phone (Share → Add to Home Screen). Invite people with a link.
    - **Slack (optional):** press **Create the Slack app**. Everything is filled in for you: pick your workspace → Create → Install. Paste the two values it gives you → **Connect**, send the bot the claim message, then `/invite @Hanbang` in a channel.
    - **Telegram or Discord (optional):** same page, step by step.
-5. Say **"gemini, hi"**. 🎉
+5. Say **"bangi, hi"**. 🎉 Next time, sign in with Face ID or a fingerprint: Rooms ▾ → **Add a passkey**.
 
 ## Or install with Claude Code
 
@@ -32,8 +32,10 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 |---|---|
 | AI characters | Claude, Gemini, GPT, DeepSeek, Grok, Mistral, Kimi, Qwen, Solar, Perplexity, plus 2 custom OpenAI-compatible slots |
 | Chat apps | Web room (phone app via Add to Home Screen), Slack, Telegram, Discord (slash commands). LINE also works. |
+| Free AI | **Bangi** answers with no API key (Cloudflare Workers AI, free daily allowance), so a new install chats right away |
+| Sign-in | setup password, or a **passkey** (Face ID, fingerprint) that syncs to your other devices |
 | Web room | several rooms (a room with one invited person is a 1:1 room), photos, search, download a chat as text, phone notifications, sign in on another device with a one-time link |
-| Answers | short chat replies by default; ask for a report, "in detail" or "step by step" and you get a full answer. A cut answer says so ("continue" gets the rest) |
+| Answers | short chat replies by default; ask for a report, "in detail" or "step by step" and you get a full answer (Gemini switches to its stronger model for it). A cut answer says so ("continue" gets the rest) |
 | Team mode | `team, …` runs plan → research → review → conclusion. **Works with a single AI key** (about 4 calls). With 3+ AIs, one leads and the others take parts. |
 | Your data | Notion and Google Drive, read only: only what you share, only for the owner, only in groups with `/data on` |
 | Agents | Claude Code, Codex or your own bots join by private link or MCP: read or write access, approve buttons (also in the web room and Slack), activity log |

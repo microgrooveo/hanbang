@@ -1141,6 +1141,16 @@ await t("push notifications: subscribe, others get a wake-up (no text through th
   assert.equal((await roomPost("/admin/room/send", { text: "hello from the guest" }, gck, gcs)).status, 200);
   assert.equal(pushCalls.length, 2);
   assert.match(pushCalls[0][1].authorization, /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=[\w-]+$/);
+  { // the push service checks this signature: verify it the same way (ES256, raw r||s, key = the page's public key)
+    const [, jwt, k] = pushCalls[0][1].authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+    const [h, b, sig] = jwt.split(".");
+    const pub = await crypto.subtle.importKey("raw", Buffer.from(k, "base64url"), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pub, Buffer.from(sig, "base64url"), new TextEncoder().encode(h + "." + b)), "VAPID signature verifies");
+    const claims = JSON.parse(Buffer.from(b, "base64url"));
+    assert.equal(claims.aud, "https://push.example"); assert.ok(claims.exp > Date.now() / 1000 && claims.exp < Date.now() / 1000 + 86400);
+    assert.equal(JSON.parse(Buffer.from(h, "base64url")).alg, "ES256");
+    assert.equal(pushCalls[0][1].ttl, "86400");
+  }
   assert.ok(!db.prepare("SELECT 1 AS x FROM push_subs WHERE endpoint = 'https://push.example/gone'").get(), "dead subscriptions are removed");
   const latest = await (await call("/admin/room/push-latest", { headers: { cookie: ownerCk } })).json();
   assert.match(latest.body, /hello from the guest/);
@@ -1193,5 +1203,79 @@ await t("recovery code: shown once; after the setup password changes, it unlocks
   env.ADMIN_KEY = keep; mod._test.invalidateConfig();
   assert.equal((await (await adm2("/admin/recover", { code })).json()).ok, true, "and back again");
   db.prepare("DELETE FROM audit WHERE action = 'recover_bad'").run();
+});
+await t("Bangi: free AI with no key (Workers AI); on by itself only when no other AI is on", async () => {
+  const { activeAIs } = await import(new URL("../template/src/ais.js", import.meta.url));
+  assert.equal(activeAIs({ AI: {} })[0].id, "free");
+  assert.ok(!activeAIs({ AI: {}, ANTHROPIC_API_KEY: "x" }).some((a) => a.id === "free"));
+  assert.equal(activeAIs({ AI: {}, ANTHROPIC_API_KEY: "x", FREE_ON: "1" })[0].id, "free");
+  assert.ok(!activeAIs({ AI: {}, FREE_ON: "0" }).length);
+  assert.ok(!activeAIs({}).some((a) => a.id === "free"), "no binding, no Bangi");
+  const runs = [];
+  env.AI = { run: async (m, inp) => { runs.push([m, inp]); if (m.includes("gemma")) throw new Error("5007: No such model"); return { choices: [{ message: { content: "방이예요, 안녕하세요!" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }; } };
+  await adm2("/admin/save", { FREE_ON: "1" }); mod._test.invalidateConfig();
+  const before = (await (await roomPost("/admin/room/msgs", { since: 0 })).json()).msgs.slice(-1)[0].id;
+  await roomPost("/admin/room/send", { text: "방이, 안녕" });
+  await new Promise((r) => setTimeout(r, 300));
+  const m = (await (await roomPost("/admin/room/msgs", { since: before })).json()).msgs;
+  assert.ok(m.some((x) => x.source === "ai" && x.who.startsWith("Bangi") && x.text.includes("방이예요")), JSON.stringify(m));
+  assert.equal(runs[0][0], "@cf/google/gemma-4-26b-a4b-it"); assert.ok(runs.length >= 2, "falls back to the next model");
+  env.AI = { run: async () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); } };
+  await roomPost("/admin/room/send", { text: "bangi, again" });
+  await new Promise((r) => setTimeout(r, 300));
+  const m2 = (await (await roomPost("/admin/room/msgs", { since: before })).json()).msgs;
+  assert.ok(m2.some((x) => /free allowance|무료 사용량/.test(x.text)), "a clear message when the free allowance is used up");
+  await adm2("/admin/save", { FREE_ON: "auto" }); delete env.AI; mod._test.invalidateConfig();
+});
+await t("passkeys: owner adds one in the room, then signs in with it (no password); a wrong signature is refused", async () => {
+  const E = new TextEncoder(), b64u = (u) => Buffer.from(u).toString("base64url");
+  const enc = (v) => { // tiny CBOR encoder for the fake authenticator
+    const head = (mt, n) => n < 24 ? [mt << 5 | n] : n < 256 ? [mt << 5 | 24, n] : [mt << 5 | 25, n >> 8, n & 255];
+    if (typeof v === "number") return Uint8Array.from(v >= 0 ? head(0, v) : head(1, -1 - v));
+    if (typeof v === "string") { const b = E.encode(v); return Uint8Array.from([...head(3, b.length), ...b]); }
+    if (v instanceof Uint8Array) return Uint8Array.from([...head(2, v.length), ...v]);
+    if (v instanceof Map) { const parts = [Uint8Array.from(head(5, v.size))]; for (const [k, x] of v) parts.push(enc(k), enc(x)); return Uint8Array.from(parts.flatMap((u) => [...u])); }
+  };
+  const host = new URL(O).hostname, rpHash = new Uint8Array(await crypto.subtle.digest("SHA-256", E.encode(host)));
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+  const cose = enc(new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(jwk.x, "base64url")], [-3, Buffer.from(jwk.y, "base64url")]]));
+  const credId = crypto.getRandomValues(new Uint8Array(16));
+  const authData = (count, withKey) => Uint8Array.from([...rpHash, withKey ? 0x45 : 0x05, 0, 0, 0, count, ...(withKey ? [...new Uint8Array(16), 0, 16, ...credId, ...cose] : [])]);
+  const opt = await (await adm2("/admin/passkey/options-register", {})).json();
+  const cdReg = E.encode(JSON.stringify({ type: "webauthn.create", challenge: opt.challenge, origin: O }));
+  const att = enc(new Map([["fmt", "none"], ["attStmt", new Map()], ["authData", authData(1, true)]]));
+  const reg = await (await adm2("/admin/passkey/register", { clientDataJSON: b64u(cdReg), attestationObject: b64u(att), name: "Test phone" })).json();
+  assert.equal(reg.ok, true, JSON.stringify(reg));
+  const list = await (await adm2("/admin/passkey/list", {})).json();
+  assert.equal(list.passkeys.length, 1); assert.equal(list.passkeys[0].name, "Test phone");
+  const login = async (count, tamper) => {
+    const o = await (await call("/admin/passkey/options-login", { method: "POST", headers: { origin: O } })).json();
+    assert.equal(o.any, true);
+    const cd = E.encode(JSON.stringify({ type: "webauthn.get", challenge: o.challenge, origin: O }));
+    const ad = authData(count, false);
+    const msg = Uint8Array.from([...ad, ...new Uint8Array(await crypto.subtle.digest("SHA-256", cd))]);
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kp.privateKey, msg));
+    const int = (b) => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; b = b.slice(i); return b[0] & 0x80 ? [0, ...b] : [...b]; };
+    const r = int(raw.slice(0, 32)), s2 = int(raw.slice(32));
+    const der = Uint8Array.from([0x30, r.length + s2.length + 4, 2, r.length, ...r, 2, s2.length, ...s2]);
+    if (tamper) der[der.length - 1] ^= 1;
+    return call("/admin/passkey/login", { method: "POST", headers: { origin: O, "content-type": "application/json" }, body: JSON.stringify({ id: b64u(credId), clientDataJSON: b64u(cd), authenticatorData: b64u(ad), signature: b64u(der) }) });
+  };
+  const bad = await login(2, true);
+  assert.equal(bad.status, 401);
+  const good = await login(3, false);
+  assert.equal(good.status, 200);
+  const ck = good.headers.get("set-cookie").split(";")[0];
+  assert.equal((await call("/admin", { headers: { cookie: ck } })).status, 200, "the passkey session opens the setup page");
+  assert.equal((await login(2, false)).status, 401, "a replayed counter is refused");
+  const page = await (await call("/admin/login")).text();
+  assert.match(page, /id="pk"/);
+  for (const sc of page.match(/<script>([\s\S]*?)<\/script>/g) || []) new Function(sc.slice(8, -9));
+  const room = await (await call("/admin/room", { headers: { cookie: cookie2 } })).text();
+  assert.match(room, /function pkRegister/);
+  await adm2("/admin/passkey/delete", { id: list.passkeys[0].id });
+  assert.equal((await (await adm2("/admin/passkey/list", {})).json()).passkeys.length, 0);
+  db.prepare("DELETE FROM audit WHERE action = 'passkey_fail'").run();
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);

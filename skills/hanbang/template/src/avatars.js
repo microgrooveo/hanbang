@@ -68,7 +68,7 @@ function bangiAvatar(size) {
 }
 
 export function avatarSvg(id, size = 64) {
-  if (id === "app") return bangiAvatar(size);
+  if (id === "app" || id === "free") return bangiAvatar(size);
   const b = BUDDY[id] || (String(id).startsWith("custom") ? BUDDY.custom : BUDDY.app);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}"><rect width="64" height="64" rx="16" fill="${b.bg}"/>` +
     `<g fill="${b.c}">${b.shape}</g>${face(32, b.cy || 31, "#3a3540")}</svg>`;

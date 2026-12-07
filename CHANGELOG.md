@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0
+
+- **Bangi, a free AI with no key.** Runs on Cloudflare Workers AI in your own account (free daily allowance). A new install chats right away; Bangi rests by itself when you add another AI (or keep it always on).
+- **Passkeys.** Sign in with Face ID, a fingerprint or your screen lock. Passkeys sync to your other devices (iCloud Keychain, Google Password Manager). Checked by your own Worker, no outside service.
+- **Smarter long answers.** For reports, "in detail" and team conclusions, Gemini uses its stronger model (with a time limit; the fast model answers if it is slow).
+- **Update notice** on the setup page when a new Hanbang is out.
+- Tests now verify the push-notification signature (VAPID) and a full passkey sign-in with a simulated authenticator.
+
 ## 0.10.0
 
 - **Rooms.** Make as many web rooms as you like; invite one person for a 1:1 room. Guests see only their room.

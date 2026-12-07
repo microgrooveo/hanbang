@@ -3,6 +3,13 @@
 // Field names: key = keyField, model = modelField, own bot = TG_TOKEN_<ID>, pause = OFF_<ID>, base override = BASE_<ID>.
 
 export const CATALOG = [
+  // Bangi: a free AI that needs no key at all. It runs on Cloudflare Workers AI in the owner's own account
+  // (free daily allowance), so a new install can chat right away. On by itself until another AI is added.
+  { id: "free", label: "Bangi", maker: "Workers AI", kind: "workersai", names: ["bangi", "방이", "バンギ"],
+    keyField: null, modelField: "FREE_MODEL", model: "@cf/google/gemma-4-26b-a4b-it",
+    fallbacks: ["@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+    ko: ["키가 필요 없어요. 설치하자마자 켜져 있어요", "Cloudflare 무료 사용량 안에서 돌아가요(하루 가벼운 대화 수백 번 정도)", "다른 AI를 켜면 방이는 저절로 쉬어요. 같이 쓰려면 아래에서 '항상 켜기'"],
+    en: ["No key needed: it is on as soon as you install", "Runs inside Cloudflare's free daily allowance (a few hundred short chats a day)", "When you add another AI, Bangi rests by itself. Choose 'Always on' below to keep it"] },
   { id: "claude", label: "Claude", maker: "Anthropic", kind: "anthropic", names: ["클로드", "claude"],
     keyField: "ANTHROPIC_API_KEY", modelField: "CLAUDE_MODEL", prefix: "sk-ant-", keyUrl: "https://platform.claude.com/settings/keys",
     ko: ["Claude Console 가입·로그인", "Settings → API keys → Create key", "sk-ant- 로 시작하는 키 복사(한 번만 보여요)", "유료: Billing에서 크레딧 충전. Claude 앱 구독과 별개"],
@@ -71,8 +78,10 @@ export const CUSTOM_SLOTS = 2; // "my own AI": any OpenAI-compatible service (Op
 
 export function catalogFields() {
   const f = [];
+  f.push({ k: "FREE_ON", kind: "plain", re: /^(auto|1|0)$/, def: "auto" });
   for (const a of CATALOG) {
     if (a.kind === "app") continue;
+    if (a.kind === "workersai") { f.push({ k: a.modelField, kind: "plain", re: /^@cf\/[A-Za-z0-9._\/-]{1,100}$/ }); continue; }
     f.push({ k: a.keyField, kind: "secret", test: a.id, prefix: a.prefix });
     f.push({ k: a.modelField, kind: "plain", re: /^[A-Za-z0-9._:\/@-]{1,120}$/ });
     f.push({ k: `TG_TOKEN_${a.id.toUpperCase()}`, kind: "secret", test: "telegram" });
@@ -94,7 +103,7 @@ export function catalogFields() {
 export function activeAIs(cfg) {
   const out = [];
   for (const a of CATALOG) {
-    if (a.kind === "app") continue;
+    if (a.kind === "app" || a.kind === "workersai") continue;
     const ID = a.id.toUpperCase();
     if (!cfg[a.keyField] || cfg[`OFF_${ID}`] === "1") continue;
     out.push({ ...a, key: cfg[a.keyField], model: cfg[a.modelField] || a.model || "", base: cfg[`BASE_${ID}`] || a.base, bot: cfg[`TG_TOKEN_${ID}`] });
@@ -105,6 +114,9 @@ export function activeAIs(cfg) {
     out.push({ id: `custom${i}`, label: name, kind: "chat", names: [name.toLowerCase()], key: cfg[`CUSTOM${i}_KEY`],
       model: cfg[`CUSTOM${i}_MODEL`] || "", base: cfg[`CUSTOM${i}_BASE`], bot: cfg[`TG_TOKEN_CUSTOM${i}`] });
   }
+  const free = CATALOG.find((a) => a.kind === "workersai");
+  const on = cfg.FREE_ON === "1" || (cfg.FREE_ON !== "0" && !out.length);
+  if (cfg.AI && on) out.unshift({ ...free, key: "", model: cfg.FREE_MODEL || free.model });
   return out;
 }
 

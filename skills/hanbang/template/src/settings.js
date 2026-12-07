@@ -2,10 +2,11 @@
 // Keys are encrypted (AES-GCM, key derived from the ADMIN_KEY secret) and stored in the owner's own D1.
 // Sign-in: the owner sends /settings to the bot → one-time link (15 min) in a 1:1 chat → 2-hour session cookie.
 
-import { CATALOG, CUSTOM_SLOTS, catalogFields, preferredModel } from "./ais.js";
+import { CATALOG, CUSTOM_SLOTS, catalogFields, preferredModel, activeAIs } from "./ais.js";
 import { avatarSvg, ROLES, EXAMPLES } from "./avatars.js";
 import { activatePlatform, discordRegister, slackCreateUrl } from "./platforms.js";
-import { decideApproval, ownerKey, randomKey, aiFetch } from "./core.js";
+import { decideApproval, ownerKey, randomKey, aiFetch, VERSION } from "./core.js";
+import { registerOptions, register as pkRegister, loginOptions, verifyLogin, listPasskeys, PASSKEY_CLIENT } from "./passkey.js";
 
 const ENC = new TextEncoder();
 const DEC = new TextDecoder();
@@ -178,6 +179,26 @@ export async function handleAdmin(req, env, url) {
   }
   // Password sign-in: the setup password is the ADMIN_KEY the owner chose when deploying (Deploy button or installer).
   if (p === "/admin/password" && req.method === "POST") return passwordLogin(req, env, url);
+  // Passkey sign-in (Face ID, fingerprint, screen lock), for the owner on any device the passkey syncs to.
+  if (p === "/admin/passkey/options-login" && req.method === "POST") {
+    if (req.headers.get("origin") !== url.origin) return json({ error: "forbidden" }, 403);
+    return json(await loginOptions(env, url));
+  }
+  if (p === "/admin/passkey/login" && req.method === "POST") {
+    if (req.headers.get("origin") !== url.origin) return json({ error: "forbidden" }, 403);
+    const fails = await env.DB.prepare("SELECT COUNT(*) n FROM audit WHERE action = 'passkey_fail' AND ts > ?").bind(now() - 3600).first();
+    if (fails && fails.n >= 20) return json({ error: "too_many" }, 429);
+    try { await verifyLogin(env, url, await req.json()); } catch (e) {
+      await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'passkey_fail', ?, ?)").bind(String(e.message).slice(0, 80), now()).run();
+      return json({ error: "passkey", msg: e.message }, 401);
+    }
+    const s = rand(24);
+    await env.DB.prepare("INSERT INTO sessions (token_hash, kind, lang, exp, used) VALUES (?, 'session', ?, ?, 0)").bind(await sha256(s), pickLang(req), now() + PW_SESSION_TTL).run();
+    await env.DB.prepare("INSERT INTO audit (chat_id, actor, action, detail, ts) VALUES ('-', 'web', 'login_ok', 'passkey', ?)").bind(now()).run();
+    if (req.cf && /^[A-Z]{2}$/.test(req.cf.country || "")) await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('country', ?)").bind(req.cf.country).run();
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "cache-control": "no-store",
+      "set-cookie": `air_s=${s}; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=${PW_SESSION_TTL}` } });
+  }
   const sess = await session(env, req);
   if (!sess) return signInPage(req, env, "", 401);
   if (p === "/admin" && req.method === "GET") return html(renderPage(sess, await state(env)));
@@ -207,6 +228,10 @@ export async function handleAdmin(req, env, url) {
       return json(d.error ? d : { ok: true, state: await state(env) });
     }
     if (p === "/admin/agent") return json(await createAgent(env, url.origin, body));
+    if (p === "/admin/passkey/options-register") return json(await registerOptions(env, url));
+    if (p === "/admin/passkey/register") { try { return json(await pkRegister(env, url, body)); } catch (e) { return json({ error: "passkey", msg: e.message }, 400); } }
+    if (p === "/admin/passkey/list") return json({ passkeys: await listPasskeys(env) });
+    if (p === "/admin/passkey/delete") { await env.DB.prepare("DELETE FROM passkeys WHERE id = ?").bind(String(body.id || "")).run(); return json({ ok: true, passkeys: await listPasskeys(env) }); }
     if (p === "/admin/recovery_saved") { await env.DB.prepare("DELETE FROM settings WHERE k = 'rc:new'").run(); return json({ ok: true, state: await state(env) }); }
     if (p === "/admin/recovery_new") { await setRecovery(env, await dataKeyRaw(env)); return json({ ok: true, state: await state(env) }); }
     if (p === "/admin/agent_revoke") {
@@ -222,6 +247,17 @@ export async function handleAdmin(req, env, url) {
   return json({ error: "not_found" }, 404);
 }
 
+// Newest Hanbang on GitHub, checked at most once a day, so the setup page can say when an update is out.
+const newer = (a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+async function latestVersion(env) {
+  const r = await env.DB.prepare("SELECT v FROM settings WHERE k = 'latest_version'").first();
+  const [v, at] = r ? String(r.v).split("|") : ["", "0"];
+  if (Date.now() / 1000 - Number(at) < 86400) return v;
+  let nv = v;
+  try { const res = await fetch("https://raw.githubusercontent.com/microgrooveo/hanbang/main/package.json", { signal: AbortSignal.timeout(3000) }); if (res.ok) nv = String((await res.json()).version || v); } catch {}
+  await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('latest_version', ?)").bind(`${/^\d+\.\d+\.\d+$/.test(nv) ? nv : ""}|${Math.floor(Date.now() / 1000)}`).run();
+  return /^\d+\.\d+\.\d+$/.test(nv) ? nv : "";
+}
 async function state(env) {
   const saved = Object.fromEntries(((await env.DB.prepare("SELECT k, hint FROM secrets").all()).results || []).map((r) => [r.k, r.hint]));
   const cfg = await withConfig(env);
@@ -246,8 +282,10 @@ async function state(env) {
     ln: { on: !!(cfg.LINE_CHANNEL_SECRET && cfg.LINE_CHANNEL_TOKEN), owner: !!(await get(ownerKey("ln"))) },
   };
   const locked = await keysLocked(env);
+  const latest = await latestVersion(env);
   return { fields, groups, agents, bot: await get("bot_username"), owner: !!(await get("owner_id")), platforms, usage, week: week ? week.calls : 0, approvals,
-    locked, recovery: locked ? "" : await pendingRecoveryCode(env) };
+    locked, recovery: locked ? "" : await pendingRecoveryCode(env), freeOn: activeAIs(cfg).some((x) => x.kind === "workersai"), hasAI: !!env.AI,
+    version: VERSION, latest: latest && newer(latest, VERSION) ? latest : "" };
 }
 
 // Agent links can be made here for any connected group (Telegram, Discord or LINE). The link is shown once.
@@ -427,7 +465,7 @@ const TXT = {
     apv_h: "승인 대기", apv_none: "기다리는 요청이 없어요.", approve: "✅ 승인", reject: "❌ 거절",
     agent_new: "새 에이전트 링크", agent_group: "그룹", agent_name: "이름", agent_role: "권한", agent_create: "링크 만들기", agent_once: "지금 복사하세요. 한 번만 보여요. 그 AI에게만 주세요.", revoke: "막기", app_guides: "앱별 연결 방법",
     guard_h: "🛡️ 과금 안전장치", guard_p: "한방은 스스로 AI를 부르지 않아요. 사람의 메시지만 호출을 시작해요. 아래 한도가 요금 폭주를 막아요.",
-    rc_h: "복구 코드를 저장해 두세요", rc_p: "설정 비밀번호를 잊어버려도, 이 코드가 있으면 저장한 AI 키를 다시 열 수 있어요. 비밀번호 관리자나 메모에 저장하세요. 이 화면에서만 보여요.", rc_saved: "저장했어요", rc_locked_h: "저장한 키가 잠겨 있어요", rc_locked_p: "설정 비밀번호(ADMIN_KEY)가 바뀌어서 예전에 저장한 키를 열 수 없어요. 처음 설치 때 받은 복구 코드를 넣으면 다시 열려요. 코드가 없다면 키를 다시 넣으면 돼요.", rc_unlock: "키 잠금 풀기", rc_bad: "복구 코드가 맞지 않아요.", rc_many: "시도가 너무 많아요. 1시간 뒤에 다시 해 주세요.", g_tele: "익명 설치 통계 보내기 (나라·버전만, 하루 1번)", g_len: "답변 길이", len_auto: "자동 (보고서·자세히 요청엔 길게)", len_short: "항상 짧게", len_long: "항상 길게",
+    rc_h: "복구 코드를 저장해 두세요", rc_p: "설정 비밀번호를 잊어버려도, 이 코드가 있으면 저장한 AI 키를 다시 열 수 있어요. 비밀번호 관리자나 메모에 저장하세요. 이 화면에서만 보여요.", rc_saved: "저장했어요", rc_locked_h: "저장한 키가 잠겨 있어요", rc_locked_p: "설정 비밀번호(ADMIN_KEY)가 바뀌어서 예전에 저장한 키를 열 수 없어요. 처음 설치 때 받은 복구 코드를 넣으면 다시 열려요. 코드가 없다면 키를 다시 넣으면 돼요.", rc_unlock: "키 잠금 풀기", rc_bad: "복구 코드가 맞지 않아요.", rc_many: "시도가 너무 많아요. 1시간 뒤에 다시 해 주세요.", free_h: "방이 · 키 없이 바로 쓰는 무료 AI", free_tag: "무료", free_p: "설치하면 바로 대화할 수 있어요. \"방이, …\"라고 부르세요. 똑똑함은 유료 AI보다 덜하니 중요한 일엔 Claude·Gemini·GPT를 켜세요.", free_mode: "방이 켜기", free_auto: "자동 (다른 AI가 없을 때만)", free_on: "항상 켜기", free_off: "끄기", up_h: "새 버전 {v}이 나왔어요", up_p: "Deploy 버튼으로 설치했다면 매주 저절로 업데이트돼요(0.10 이전 설치는 한 번만 업데이트 파일을 추가해야 해요). Claude Code로 설치했다면 README의 업데이트 한 줄을 실행하세요.", up_how: "업데이트하는 법", g_tele: "익명 설치 통계 보내기 (나라·버전만, 하루 1번)", g_len: "답변 길이", len_auto: "자동 (보고서·자세히 요청엔 길게)", len_short: "항상 짧게", len_long: "항상 길게",
     g_daily: "하루 AI 호출 수(전체)", g_hour: "그룹별 시간당 AI 답변 수", g_round: "한 번에 답하는 AI 수", g_user: "1인 10분당 호출 수", g_leader: "리더 모드(AI 3개 이상, 호출 +2)", g_push: "라인 유료 푸시 메시지",
     on_l: "켜기", off_l: "끄기", usage_h: "오늘 AI 호출", week: "· 최근 7일:", calls: "회", tok: "토큰 입력/출력", usage_none: "오늘은 아직 AI 호출이 없어요.",
   },
@@ -470,7 +508,7 @@ const TXT = {
     apv_h: "Waiting for your approval", apv_none: "Nothing waiting.", approve: "✅ Approve", reject: "❌ Reject",
     agent_new: "New agent link", agent_group: "Group", agent_name: "Name", agent_role: "Access", agent_create: "Create link", agent_once: "Copy it now. It is shown only once; give it only to that AI.", revoke: "Revoke", app_guides: "How each app joins",
     guard_h: "🛡️ Spending guard", guard_p: "Hanbang never calls an AI on its own: only a person's message starts a round. These limits stop runaway costs.",
-    rc_h: "Save your recovery code", rc_p: "If you ever forget the setup password, this code unlocks your saved AI keys again. Keep it in a password manager or a note. It is shown only here.", rc_saved: "I saved it", rc_locked_h: "Your saved keys are locked", rc_locked_p: "The setup password (ADMIN_KEY) changed, so the keys saved before cannot be opened. Enter the recovery code you saved when you installed. No code? Just enter your keys again.", rc_unlock: "Unlock keys", rc_bad: "That recovery code does not match.", rc_many: "Too many tries. Try again in an hour.", g_tele: "Send anonymous install stats (country and version only, once a day)", g_len: "Answer length", len_auto: "Auto (long when you ask for a report or detail)", len_short: "Always short", len_long: "Always long",
+    rc_h: "Save your recovery code", rc_p: "If you ever forget the setup password, this code unlocks your saved AI keys again. Keep it in a password manager or a note. It is shown only here.", rc_saved: "I saved it", rc_locked_h: "Your saved keys are locked", rc_locked_p: "The setup password (ADMIN_KEY) changed, so the keys saved before cannot be opened. Enter the recovery code you saved when you installed. No code? Just enter your keys again.", rc_unlock: "Unlock keys", rc_bad: "That recovery code does not match.", rc_many: "Too many tries. Try again in an hour.", free_h: "Bangi · a free AI with no key", free_tag: "Free", free_p: "Chat right after installing. Call it \"bangi, …\". It is less capable than paid AIs, so turn on Claude, Gemini or GPT for important work.", free_mode: "Bangi", free_auto: "Auto (only when no other AI is on)", free_on: "Always on", free_off: "Off", up_h: "Hanbang {v} is out", up_p: "Installed with the Deploy button? It updates itself every week (installs from before 0.10 need the update file added once). Installed with Claude Code? Run the one-line update in the README.", up_how: "How to update", g_tele: "Send anonymous install stats (country and version only, once a day)", g_len: "Answer length", len_auto: "Auto (long when you ask for a report or detail)", len_short: "Always short", len_long: "Always long",
     g_daily: "AI calls per day (all groups)", g_hour: "AI replies per group per hour", g_round: "AIs per round", g_user: "Rounds per person per 10 min", g_leader: "Leader mode (3+ AIs, +2 calls)", g_push: "LINE paid push messages",
     on_l: "on", off_l: "off", usage_h: "AI calls today", week: "· last 7 days:", calls: "calls", tok: "tokens in/out", usage_none: "No AI calls yet today.",
   },
@@ -513,7 +551,7 @@ const TXT = {
     apv_h: "承認待ち", apv_none: "待っているリクエストはありません。", approve: "✅ 承認", reject: "❌ 却下",
     agent_new: "新しいエージェントリンク", agent_group: "グループ", agent_name: "名前", agent_role: "権限", agent_create: "リンクを作る", agent_once: "今コピーしてください。表示は一度だけです。そのAIだけに渡してください。", revoke: "無効にする", app_guides: "アプリごとの参加方法",
     guard_h: "🛡️ 料金の安全装置", guard_p: "Hanbang が自分からAIを呼ぶことはありません。人のメッセージだけが呼び出しを始めます。下の上限で料金の暴走を防ぎます。",
-    rc_h: "復旧コードを保存してください", rc_p: "設定パスワードを忘れても、このコードがあれば保存したAIキーをもう一度開けます。パスワード管理アプリやメモに保存してください。表示はここだけです。", rc_saved: "保存しました", rc_locked_h: "保存したキーがロックされています", rc_locked_p: "設定パスワード(ADMIN_KEY)が変わったため、以前保存したキーを開けません。インストール時に保存した復旧コードを入れてください。コードがなければキーを入れ直してください。", rc_unlock: "キーのロックを解除", rc_bad: "復旧コードが一致しません。", rc_many: "試行回数が多すぎます。1時間後に試してください。", g_tele: "匿名のインストール統計を送る(国とバージョンのみ、1日1回)", g_len: "答えの長さ", len_auto: "自動(レポートや詳しくと頼むと長く)", len_short: "いつも短く", len_long: "いつも長く",
+    rc_h: "復旧コードを保存してください", rc_p: "設定パスワードを忘れても、このコードがあれば保存したAIキーをもう一度開けます。パスワード管理アプリやメモに保存してください。表示はここだけです。", rc_saved: "保存しました", rc_locked_h: "保存したキーがロックされています", rc_locked_p: "設定パスワード(ADMIN_KEY)が変わったため、以前保存したキーを開けません。インストール時に保存した復旧コードを入れてください。コードがなければキーを入れ直してください。", rc_unlock: "キーのロックを解除", rc_bad: "復旧コードが一致しません。", rc_many: "試行回数が多すぎます。1時間後に試してください。", free_h: "バンギ・キー不要の無料AI", free_tag: "無料", free_p: "インストールしてすぐ話せます。「bangi、…」と呼んでください。有料AIほど賢くないので、大事な用事には Claude・Gemini・GPT を使ってください。", free_mode: "バンギ", free_auto: "自動(他のAIがないときだけ)", free_on: "常にオン", free_off: "オフ", up_h: "新しいバージョン {v} が出ました", up_p: "Deploy ボタンでインストールした場合は毎週自動で更新されます(0.10 より前のインストールは更新ファイルを一度追加してください)。Claude Code でインストールした場合は README の1行コマンドを実行してください。", up_how: "更新のしかた", g_tele: "匿名のインストール統計を送る(国とバージョンのみ、1日1回)", g_len: "答えの長さ", len_auto: "自動(レポートや詳しくと頼むと長く)", len_short: "いつも短く", len_long: "いつも長く",
     g_daily: "1日のAI呼び出し数(全体)", g_hour: "グループごとの1時間のAI返信数", g_round: "1回に答えるAIの数", g_user: "1人あたり10分の呼び出し数", g_leader: "リーダーモード(AI3つ以上、呼び出し+2)", g_push: "LINE 有料プッシュメッセージ",
     on_l: "オン", off_l: "オフ", usage_h: "今日のAI呼び出し", week: "· 直近7日:", calls: "回", tok: "トークン 入力/出力", usage_none: "今日はまだAI呼び出しがありません。",
   },
@@ -621,7 +659,7 @@ const esc=x=>String(x==null?"":x).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;"
 async function api(p,b){const r=await fetch(p,{method:"POST",headers:{"content-type":"application/json","x-csrf":D.csrf},body:JSON.stringify(b||{})});return r.json()}
 const F=k=>S.fields[k]||{};const on=a=>a.kind!=="app"&&F(a.keyField).set&&F("OFF_"+a.id.toUpperCase()).value!=="1";
 const customOn=i=>F("CUSTOM"+i+"_KEY").set&&F("CUSTOM"+i+"_NAME").value&&F("OFF_CUSTOM"+i).value!=="1";
-const anyAI=()=>D.ais.some(on)||[...Array(D.customSlots)].some((_,i)=>customOn(i+1));
+const anyAI=()=>S.freeOn||D.ais.some(on)||[...Array(D.customSlots)].some((_,i)=>customOn(i+1));
 const done=[()=>S.platforms.tg.owner||S.platforms.dc.owner||S.platforms.ln.owner,anyAI,()=>S.groups.length>0,()=>D.ais.some(a=>on(a)&&F("TG_TOKEN_"+a.id.toUpperCase()).set),()=>F("NOTION_TOKEN").set||F("GDRIVE_SA_JSON").set,()=>S.agents.length>0];
 function stepper(){$("#stepper").innerHTML=T.steps.map((s,i)=>'<li class="'+(i===step?"on ":"")+(done[i]()&&i!==step?"ok":"")+'" data-i="'+i+'">'+(i+1)+". "+esc(s)+"</li>").join("");
 for(const li of document.querySelectorAll("#stepper li"))li.onclick=()=>go(+li.dataset.i);
@@ -636,7 +674,7 @@ if(S.locked){R.innerHTML='<div class="box" style="border-color:#c0392b"><b>'+esc
  $("#rc-go").onclick=async()=>{const r=await api("/admin/recover",{code:$("#rc-in").value});if(r.ok){S=r.state;render();stepper()}else $("#rc-r").textContent=r.error==="too_many"?T.rc_many:T.rc_bad};return}
 if(S.recovery){R.innerHTML='<div class="box" style="border-color:#e0a100;background:rgba(255,194,61,.12)"><b>🔑 '+esc(T.rc_h)+'</b><p class="mut">'+esc(T.rc_p)+'</p><p style="font:600 18px ui-monospace,monospace;letter-spacing:1px;user-select:all">'+esc(S.recovery)+'</p><div class="row"><button class="pri" id="rc-ok">'+esc(T.rc_saved)+"</button></div></div>";
  $("#rc-ok").onclick=async()=>{const r=await api("/admin/recovery_saved");if(r.ok){S=r.state;recBox()}};return}
-R.innerHTML=""}
+R.innerHTML=S.latest?'<div class="box" style="border-color:#5b3fd6"><b>⬆️ '+esc(T.up_h.replace("{v}",S.latest))+'</b><p class="mut">'+esc(T.up_p)+'</p><a target="_blank" rel="noopener" href="https://github.com/microgrooveo/hanbang/blob/main/skills/hanbang/references/troubleshooting.md#updates">'+esc(T.up_how)+" ↗</a></div>":""}
 function render(){recBox();const P=$("#panel");
 if(step===0){const PFS=S.platforms;P.innerHTML='<div class="hero2"><span class="pill">'+T.hero_tag+"</span><h1>"+T.hero_h+"</h1><p>"+T.hero_p+'</p><div class="faces">'+D.heroSvg.map((x,i)=>'<span style="transform:rotate('+[-6,3,-2,5][i]+'deg)">'+x+"</span>").join("")+'</div></div><h2 style="margin-top:18px">'+T.apps_h+'</h2><p class="mut">'+T.apps_p+"</p>"+
 pfCard("sk","Slack",PFS.sk,"",[["SLACK_BOT_TOKEN",T.f_sktok,"secret"],["SLACK_SIGNING_SECRET",T.f_sksec,"secret"]])+pfCard("tg","Telegram",PFS.tg,PFS.tg.on?(PFS.tg.bot?"@"+esc(PFS.tg.bot):""):"",[["TG_TOKEN",T.f_tgtok,"secret"]])+
@@ -647,7 +685,7 @@ for(const b of P.querySelectorAll("[data-act]"))b.onclick=async()=>{const pf=b.d
 if(pf==="tg"){o.innerHTML="<p>"+T.tg_ok+" <b>"+esc(r.bot)+"</b></p>"+(r.claim_url?"<p>"+T.tg_claim_p+'</p><p><a class="btn pri" target="_blank" rel="noopener" href="'+esc(r.claim_url)+'">'+T.tg_claim+"</a></p>":"<p>"+T.owner_ok+"</p>")+"<p>"+T.tg_group_p+'</p><p><a class="btn" target="_blank" rel="noopener" href="'+esc(r.group_url)+'">'+T.tg_group+"</a></p>"+(r.privacy_ok?"":'<p class="r bad">'+esc(T.tg_privacy)+"</p>");$("#v-TG_TOKEN").value="";return}
 if(r.slack){o.innerHTML="<p>"+T.sk_ok+" <b>"+esc(r.bot)+"</b></p>"+(r.claim?"<p>"+T.sk_claim_p+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")+"<p>"+T.sk_invite_p+'</p><div class="once">/invite @Hanbang</div>';return}
 o.innerHTML=(r.interactions_url?"<p>"+T.dc_paste+'</p><div class="once">'+esc(r.interactions_url)+"</div><p style=margin-top:8px>"+T.dc_invite+' <a target="_blank" rel="noopener" href="'+esc(r.invite_url)+'">'+T.open+" ↗</a></p>":"")+(r.webhook_url?"<p>"+T.ln_done+(r.bot?" <b>"+esc(r.bot)+"</b>":"")+"</p>":"")+(r.claim?"<p>"+T.claim_then+'</p><div class="once">'+esc(r.claim)+"</div>":"<p>"+T.owner_ok+"</p>")}}
-if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details><div class="grid">'+D.ais.filter(a=>a.kind!=="app").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>"+guardBox();
+if(step===1){P.innerHTML="<h2>"+T.s2_h+'</h2><p class="mut">'+T.s2_p+'</p><details class="box cost"'+(anyAI()?"":" open")+'><summary><b>'+T.cost_h+'</b></summary><ul class="steps">'+T.cost.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul></details>'+freeBox()+'<div class="grid">'+D.ais.filter(a=>a.kind!=="app"&&a.kind!=="workersai").map(card).join("")+"</div><h3>"+T.custom_h+'</h3><p class="mut">'+T.custom_p+'</p><div class="grid">'+[...Array(D.customSlots)].map((_,i)=>{const n=i+1,nm=F("CUSTOM"+n+"_NAME").value;return '<button class="ai'+(customOn(n)?" sel":"")+'" data-custom="'+n+'">'+D.customSvg+"<div><b>"+esc(nm||("+ "+T.custom_h))+'</b><div class="role">OpenAI-compatible</div>'+(customOn(n)?'<span class="tag ok">✓ '+T.badge_on+"</span>":"")+"</div></button>"}).join("")+"</div>"+guardBox();
 for(const b of P.querySelectorAll("[data-id]"))b.onclick=()=>openAI(D.ais.find(a=>a.id===b.dataset.id));for(const b of P.querySelectorAll("[data-custom]"))b.onclick=()=>openCustom(+b.dataset.custom);wire(P)}
 if(step===2){P.innerHTML="<h2>"+T.s3_h+'</h2><p><b>Telegram</b></p><ol class="steps">'+T.s3_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+'</ol>'+(S.platforms.tg.bot?'<p><a class="btn pri" target="_blank" rel="noopener" href="https://t.me/'+encodeURIComponent(S.platforms.tg.bot)+'?startgroup=hanbang">'+T.tg_group+"</a></p>":"")+'<p><b>Discord</b> · '+esc(T.s3_dc)+'</p><p><b>LINE</b> · '+esc(T.s3_ln)+"</p><h3>"+T.s3_list+"</h3>"+(S.groups.length?S.groups.map(g=>'<div class="check"><span class="dot">✓</span><div>'+esc(g.title||"(group)")+' <span class="tag">'+esc(g.pf)+"</span>"+(g.data_on?' <span class="tag">/data on</span>':"")+"</div></div>").join(""):'<p class="mut">'+T.s3_none+"</p>")+'<button id="rc">'+T.s3_check+"</button>";$("#rc").onclick=refresh}
 if(step===3){const act=D.ais.filter(on);P.innerHTML="<h2>"+T.s4_h+'</h2><p class="mut">'+T.s4_p+'</p><ol class="steps">'+T.s4_steps.map(s=>"<li>"+esc(s)+"</li>").join("")+"</ol>"+(act.length?act.map(a=>{const k="TG_TOKEN_"+a.id.toUpperCase(),f=F(k);return '<div class="box"><div class="hero">'+a.svg+"<div><b>"+esc(a.label)+"</b> · "+esc(a.maker)+"<br>"+(f.set?'<span class="tag ok">✓ '+esc(f.hint)+"</span>":"")+'</div></div><label>'+T.bot_token+'<input type="password" id="v-'+k+'" placeholder="123456:AA…" autocomplete="off"></label><div class="row"><button data-t="'+k+'">'+T.test+'</button><button class="pri" data-s="'+k+'">'+T.save+'</button><span class="r" id="r-'+k+'"></span></div></div>'}).join(""):'<p class="mut">'+T.s4_none+"</p>");wire(P)}
@@ -665,6 +703,8 @@ function pfCard(pf,name,st,extra,fields){const c=D.appCards[pf];const badge=st.o
 return '<div class="pf"><h3><span>'+name+" "+(extra?'<span class="mut" style="font-weight:400">'+extra+"</span>":"")+"</span>"+badge+'</h3><details'+(st.owner?"":" open")+'><summary>'+T.how+'</summary><ol class="steps">'+c.steps.map(x=>"<li>"+esc(x)+"</li>").join("")+"</ol></details>"+(st.create&&!st.owner?'<p><a class="btn pri" target="_blank" rel="noopener" href="'+esc(st.create)+'">'+T.sk_create+" ↗</a></p>":"")+
 fields.map(([k,l,kind])=>'<label>'+esc(l)+(F(k).set?' <span class="tag ok">✓ '+esc(F(k).hint||"")+"</span>":"")+'<input id="v-'+k+'" '+(kind==="secret"?'type="password" autocomplete="off"':'value="'+esc(F(k).value||"")+'"')+"></label>").join("")+
 (fields.length?'<div class="row"><button data-s="'+fields[0][0]+'" data-also="'+fields.slice(1).map(f=>f[0]).join(",")+'">'+T.save+'</button><button class="pri" data-act="'+pf+'">'+T.activate+'</button><span class="r" id="r-'+fields[0][0]+'"></span></div><div id="act-'+pf+'"></div>':"")+"</div>"}
+function freeBox(){const a=D.ais.find(x=>x.kind==="workersai");if(!a)return"";const v=F("FREE_ON").value||"auto";
+return '<div class="box" style="display:flex;gap:12px;align-items:flex-start">'+a.svg+'<div style="flex:1"><b>'+esc(T.free_h)+'</b> <span class="tag ok">'+esc(T.free_tag)+'</span><p class="mut" style="margin:4px 0">'+esc(T.free_p)+'</p><ul class="steps">'+a.steps.map(x=>"<li>"+esc(x)+"</li>").join("")+'</ul><label>'+esc(T.free_mode)+'<select id="v-FREE_ON">'+[["auto",T.free_auto],["1",T.free_on],["0",T.free_off]].map(([k,t])=>'<option value="'+k+'"'+(v===k?" selected":"")+">"+esc(t)+"</option>").join("")+'</select></label><div class="row"><button class="pri" data-s="FREE_ON">'+esc(T.save)+'</button><span class="r" id="r-FREE_ON"></span></div></div></div>'}
 function guardBox(){const g=k=>F(k).value;const inp=(k,l)=>'<label>'+esc(l)+'<input id="v-'+k+'" inputmode="numeric" value="'+esc(g(k))+'"></label>';const sel=(k,l,opts)=>'<label>'+esc(l)+'<select id="v-'+k+'">'+opts.map(([v,t])=>'<option value="'+v+'"'+(g(k)===v?" selected":"")+">"+esc(t)+"</option>").join("")+"</select></label>";
 return '<div class="guard"><b>'+T.guard_h+'</b><p class="mut" style="margin:4px 0 6px">'+T.guard_p+'</p><div class="gg">'+inp("DAILY_AI_CALLS",T.g_daily)+inp("MAX_AI_REPLIES_PER_HOUR",T.g_hour)+inp("MAX_AIS_PER_ROUND",T.g_round)+inp("ROUNDS_PER_USER_10MIN",T.g_user)+sel("LEADER",T.g_leader,[["on",T.on_l],["off",T.off_l]])+sel("LINE_ALLOW_PUSH",T.g_push,[["0",T.off_l],["1",T.on_l]])+sel("ANSWER_LENGTH",T.g_len,[["auto",T.len_auto],["short",T.len_short],["long",T.len_long]])+sel("TELEMETRY",T.g_tele,[["on",T.on_l],["off",T.off_l]])+'</div><div class="row"><button class="pri" data-s="DAILY_AI_CALLS" data-also="MAX_AI_REPLIES_PER_HOUR,MAX_AIS_PER_ROUND,ROUNDS_PER_USER_10MIN,LEADER,LINE_ALLOW_PUSH,ANSWER_LENGTH,TELEMETRY">'+T.save+'</button><span class="r" id="r-DAILY_AI_CALLS"></span></div>'+
 "<p style=margin-top:10px><b>"+T.usage_h+"</b> "+T.week+" "+S.week+"</p>"+(S.usage.length?'<table class="ut">'+S.usage.map(u=>"<tr><td>"+esc((D.ais.find(a=>a.id===u.provider)||{label:F("CUSTOM"+u.provider.slice(-1)+"_NAME").value||u.provider}).label)+"</td><td>"+u.calls+" "+T.calls+"</td><td>"+u.in_tok+" / "+u.out_tok+" "+T.tok+"</td></tr>").join("")+"</table>":'<p class="mut">'+T.usage_none+"</p>")+"</div>"}
@@ -713,12 +753,23 @@ const SIGNIN_TXT = {
 };
 function pickLang(req) { const a = (req.headers.get("accept-language") || "").toLowerCase(); return a.startsWith("ko") ? "ko" : a.startsWith("ja") ? "ja" : "en"; }
 export function signInFor(req, env, next) { return signInPage(req, env, "", 401, "", next); }
+const PK_TXT = { en: ["Sign in with a passkey (Face ID, fingerprint)", "No passkey here yet. Sign in with the password once, then add one in the chat room (Rooms ▾ → Passkey).", "Passkey sign-in failed. Use the password."],
+  ko: ["패스키로 로그인 (Face ID·지문)", "아직 이 사이트의 패스키가 없어요. 비밀번호로 한 번 로그인한 뒤 채팅방(방 목록 ▾ → 패스키)에서 추가하세요.", "패스키 로그인이 안 됐어요. 비밀번호로 로그인해 주세요."],
+  ja: ["パスキーでログイン(Face ID・指紋)", "まだパスキーがありません。一度パスワードでログインし、チャット(ルーム一覧 ▾ → パスキー)で追加してください。", "パスキーでログインできませんでした。パスワードを使ってください。"] };
+function passkeyButton(l, next) {
+  const x = PK_TXT[l] || PK_TXT.en;
+  const go = /^\/admin(\/room)?$/.test(next || "") ? next : "/admin";
+  return `<p><button type="button" id="pk" hidden style="font:16px system-ui;padding:11px 16px;border:1px solid #5b3fd6;border-radius:10px;background:none;color:#5b3fd6;width:100%">🔑 ${x[0]}</button></p><p id="pkm" style="color:#c0392b;font-size:14px"></p>
+<script>${PASSKEY_CLIENT}
+if(window.PublicKeyCredential){const b=document.getElementById("pk"),m=document.getElementById("pkm");pkPost("/admin/passkey/options-login").then(o=>{b.hidden=false;b.onclick=async()=>{m.textContent="";if(!o.any){m.textContent=${JSON.stringify(x[1])};return}try{const r=await pkLogin(${JSON.stringify(go)});if(!r.ok)m.textContent=${JSON.stringify(x[2])}}catch(e){m.textContent=${JSON.stringify(x[2])}}}}).catch(()=>{})}
+</script>`;
+}
 function signInPage(req, env, errKey, status, lang, next) {
   const l = SIGNIN_TXT[lang] ? lang : pickLang(req), t = SIGNIN_TXT[l];
   const pwOk = String(env.ADMIN_KEY || "").length >= MIN_PW;
   const worker = new URL(req.url).hostname.split(".")[0];
   const form = pwOk
-    ? `<form method="post" action="/admin/password"><label>${t.pw}<br><input name="pw" type="password" autocomplete="current-password" required autofocus style="width:100%;font:16px system-ui;padding:11px;border:1px solid #ccc;border-radius:10px;margin:6px 0 12px"></label><input type="hidden" name="lang" value="${l}"><input type="hidden" name="next" value="${/^\/admin(\/room)?$/.test(next || "") ? next : "/admin"}"><button style="font:16px system-ui;padding:11px 20px;border:0;border-radius:10px;background:#5b3fd6;color:#fff">${t.go}</button></form>${errKey ? `<p style="color:#c0392b">${t[errKey]}</p>` : ""}<p style="color:#888;font-size:14px">${t.alt}</p>`
+    ? `<form method="post" action="/admin/password"><label>${t.pw}<br><input name="pw" type="password" autocomplete="current-password" required autofocus style="width:100%;font:16px system-ui;padding:11px;border:1px solid #ccc;border-radius:10px;margin:6px 0 12px"></label><input type="hidden" name="lang" value="${l}"><input type="hidden" name="next" value="${/^\/admin(\/room)?$/.test(next || "") ? next : "/admin"}"><button style="font:16px system-ui;padding:11px 20px;border:0;border-radius:10px;background:#5b3fd6;color:#fff">${t.go}</button></form>${errKey ? `<p style="color:#c0392b">${t[errKey]}</p>` : ""}${passkeyButton(l, next)}<p style="color:#888;font-size:14px">${t.alt}</p>`
     : `<p style="background:#fff4e5;padding:12px;border-radius:10px">${(env.ADMIN_KEY ? t.weak : t.none).replace(/\{w\}/g, worker)}</p>`;
   return new Response(`<!doctype html><html lang="${l}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t.h}</title><body style="font:16px/1.6 system-ui;max-width:460px;margin:48px auto;padding:0 18px">${avatarSvg("app", 64)}<h1 style="font-size:24px">${t.h}</h1><p>${t.p}</p>${form}</body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", ...SEC, "content-security-policy": SEC["content-security-policy"].replace("form-action 'none'", "form-action 'self'") } });

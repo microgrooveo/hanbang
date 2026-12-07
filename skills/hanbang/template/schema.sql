@@ -121,3 +121,14 @@ CREATE TABLE IF NOT EXISTS push_subs (
   who TEXT NOT NULL,
   ts INTEGER NOT NULL
 );
+
+-- Owner passkeys (Face ID, fingerprint, screen lock) for signing in without the password.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  alg INTEGER NOT NULL,
+  jwk TEXT NOT NULL,
+  counter INTEGER NOT NULL DEFAULT 0,
+  ts INTEGER NOT NULL,
+  last_used INTEGER NOT NULL DEFAULT 0
+);
