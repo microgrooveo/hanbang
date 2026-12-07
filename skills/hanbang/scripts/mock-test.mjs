@@ -1039,4 +1039,15 @@ await t("web room: an agent asks for approval, the owner approves in the room, t
   assert.equal(st.status, "approved");
   assert.equal((await roomPost("/admin/room/approve", { id: ar.id, ok: true })).status, 409, "a decision cannot be made twice");
 });
+await t("team with one AI: plan, research, review and conclusion by the same AI", async () => {
+  const pr = mod._test.planRound;
+  const one = [{ id: "gemini", label: "Gemini" }];
+  const st = pr({}, one, true, "ko");
+  assert.deepEqual(st.map((x) => [x.id, x.role, x.persona || ""]), [["gemini", "plan", ""], ["gemini", "part", "조사"], ["gemini", "part", "검토"], ["gemini", "conclude", ""]]);
+  assert.deepEqual(pr({}, one, false, "ko").map((x) => x.role), ["answer"], "without 'team' one AI just answers");
+  const two = [{ id: "claude", label: "Claude" }, { id: "gemini", label: "Gemini" }];
+  assert.deepEqual(pr({}, two, true, "en").map((x) => [x.id, x.role, x.persona || ""]), [["claude", "plan", ""], ["gemini", "part", "Research"], ["claude", "part", "Review"], ["claude", "conclude", ""]]);
+  assert.equal(pr({}, [...two, { id: "gpt", label: "GPT" }], true, "en")[1].role, "part", "3+ AIs keep the normal leader mode");
+  assert.ok(mod._test.whoIsCalled(env, "팀, 신제품 이름 지어줘").length > 0);
+});
 console.log(`\n${pass} passed (v${mod.VERSION})`);

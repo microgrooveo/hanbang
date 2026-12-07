@@ -24,7 +24,10 @@ const TG_MAX = 4000;
 const MAX_PENDING = 20;
 
 // "Call everyone": only when the message STARTS with one of these (so "Hi everyone!" stays plain chat).
-const ALL_STARTS = ["@all", "@everyone", "everyone,", "everyone:", "everyone?", "everyone -", "all ais", "all of you,", "ai team", "team,", "다들", "모두들", "ai들", "みんな", "皆さん"];
+const ALL_STARTS = ["@all", "@everyone", "everyone,", "everyone:", "everyone?", "everyone -", "all ais", "all of you,", "ai team", "team,", "team:", "다들", "모두들", "ai들", "팀,", "팀아", "みんな", "皆さん", "チーム"];
+// "team, …" turns on team work: a plan, the parts, a review and one conclusion, even with a single AI.
+const TEAM_STARTS = ["ai team", "team,", "team:", "팀,", "팀아", "チーム"];
+const isTeamCall = (body) => TEAM_STARTS.some((w) => String(body || "").toLowerCase().trim().startsWith(w));
 const ALL_WORDS = ["@all", "@everyone", "everyone", "다들", "모두들", "みんな"]; // for agents' "called" list only
 const COMMON_WORD_NAMES = new Set(["kimi", "solar", "mistral", "grok", "gemini", "perplexity"]);
 const LEAD = /^(?:hey|hi|hello|ok|okay|yo|dear|ねえ|야|저기)[\s,，、]+/i;
@@ -458,7 +461,7 @@ async function startRun(env, chatId, providers, replyTo, lang, ask = {}) {
   const cap = Math.max(1, Math.min(Number(env.MAX_AIS_PER_ROUND || 4), isLine ? 2 : 99));
   if (providers.length > cap) { await say(env, chatId, s.round_capped(cap)); providers = providers.slice(0, cap); }
   const refs = await lookupData(env, chatId, lang, ask);
-  const steps = planRound(isLine ? { ...env, LEADER: "off" } : env, providers);
+  const steps = planRound(isLine ? { ...env, LEADER: "off" } : env, providers, !isLine && isTeamCall(ask.body), lang);
   const job = { chatId, steps, replyTo, lang, refs, line: env.__line || null };
   if (env.SELF) { if (env.__line) env.__line.handedOff = true; return chain(env, job); }
   await runSteps(env, job); // no service binding (old config / tests): inline
@@ -466,7 +469,16 @@ async function startRun(env, chatId, providers, replyTo, lang, ask = {}) {
 }
 
 // Leader mode: with 3+ AIs in one round, the leader splits the work first and concludes last.
-function planRound(env, providers) {
+// "team, …" with fewer AIs: the same AI(s) take the missing roles (research, review), so one key is a whole team.
+const ROLE_NAMES = { en: ["Research", "Review"], ko: ["조사", "검토"], ja: ["調査", "レビュー"] };
+function planRound(env, providers, team = false, lang = "en") {
+  if (team && providers.length && providers.length < 3) {
+    const [r1, r2] = ROLE_NAMES[lang] || ROLE_NAMES.en;
+    const lead = providers[0], helper = providers[1] || providers[0];
+    const roles = [{ p: helper, persona: r1 }, { p: lead, persona: r2 }];
+    return [{ id: lead.id, role: "plan", team: roles.map((x) => `${x.p.label} (${x.persona})`) },
+      ...roles.map((x) => ({ id: x.p.id, role: "part", persona: x.persona })), { id: lead.id, role: "conclude" }];
+  }
   const on = (env.LEADER || "on") !== "off" && providers.length >= 3;
   if (!on) return providers.map((p) => ({ id: p.id, role: "answer" }));
   const leader = providers.find((p) => p.id === env.LEADER_ID) || providers[0];
@@ -541,7 +553,7 @@ async function runAIs(env, chatId, providers, replyTo, lang, refs = "", step = {
       await say(env, chatId, s.ai_fail(p.label, String(e.message || e).slice(0, 200)));
     }
     if (!answer) continue;
-    const tag = step.role === "plan" ? ` · ${s.lead_plan}` : step.role === "conclude" ? ` · ${s.lead_final}` : "";
+    const tag = step.role === "plan" ? ` · ${s.lead_plan}` : step.role === "conclude" ? ` · ${s.lead_final}` : step.persona ? ` · ${step.persona}` : "";
     if (platformOf(chatId) !== "tg") {
       const ids = await sayLong(env, chatId, answer, replyTo, null, true, { sender: p.label + tag });
       await saveMsg(env, chatId, p.label, answer, "ai", ids[0] || null);
@@ -607,7 +619,7 @@ async function recordUsage(env, p, inTok, outTok) {
 function systemPrompt(p, lang, step = {}) {
   const roleLine = step.role === "plan"
     ? `You lead this round. Split the request into one short task for each of: ${(step.team || []).join(", ")}. Reply only with the assignments, one line each, then one line on what the final answer should look like.`
-    : step.role === "part" ? "A leader assigned tasks in the transcript. Answer only the part assigned to you, briefly."
+    : step.role === "part" ? (step.persona ? `You now play the "${step.persona}" role in this round. A leader assigned tasks in the transcript. Do only the task given to "${p.label} (${step.persona})", briefly. As Review: check the answers above for mistakes and gaps, and say what to fix.` : "A leader assigned tasks in the transcript. Answer only the part assigned to you, briefly.")
     : step.role === "conclude" ? "You lead this round. Combine the answers above into one clear conclusion with next steps. Do not repeat everything." : "";
   return [
     roleLine,
@@ -1120,4 +1132,4 @@ const API = { whoIsCalled, offCalled, startRun, activeProviders, aiList, dataSou
 function lineTimeUp(env) { return PF.lineTimeUp(env); }
 async function flushLine(env) { return PF.flushLine(env); }
 
-export const _test = { geminiThinking, mdToTgHtml, whoIsCalled, offCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
+export const _test = { planRound, geminiThinking, mdToTgHtml, whoIsCalled, offCalled, parseCommand, chunk, sha256, safeEq, cleanQuery, wantsData, resetGoogleToken: () => { gTok = null; }, invalidateConfig };
