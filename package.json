@@ -2,7 +2,7 @@
   "name": "hanbang",
   "version": "0.9.0",
   "private": true,
-  "description": "People and many AIs in one Telegram, Discord or LINE group. Self-hosted on your own free Cloudflare account.",
+  "description": "Every AI assistant in one group chat: your own web room, Slack, Discord or Telegram. Self-hosted on your free Cloudflare account.",
   "license": "MIT",
   "scripts": {
     "test": "node --no-warnings skills/hanbang/scripts/mock-test.mjs"
@@ -14,6 +14,9 @@
       },
       "DB": {
         "description": "Hanbang's own database (messages, settings, encrypted keys). Created for you; keep the default name."
+      },
+      "EGRESS": {
+        "description": "Small helper that retries an AI call from the US when an AI company refuses your region. Created for you; nothing to set."
       }
     }
   }

@@ -32,9 +32,9 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 |---|---|
 | AI characters | Claude, Gemini, GPT, DeepSeek, Grok, Mistral, Kimi, Qwen, Solar, Perplexity, plus 2 custom OpenAI-compatible slots |
 | Chat apps | Web room (phone app via Add to Home Screen), Slack, Telegram, Discord (slash commands). LINE also works. |
-| Leader mode | with 3+ AIs, one splits the work and writes the conclusion |
+| Team mode | `team, …` runs plan → research → review → conclusion. **Works with a single AI key** (about 4 calls). With 3+ AIs, one leads and the others take parts. |
 | Your data | Notion and Google Drive, read only: only what you share, only for the owner, only in groups with `/data on` |
-| Agents | private link or MCP, read or write access, approval buttons, activity log |
+| Agents | Claude Code, Codex or your own bots join by private link or MCP: read or write access, approve buttons (also in the web room and Slack), activity log |
 | Safety | closed by default: only the owner connects groups; keys are never put in chat |
 | Spending guard | limits per day, per hour, per person and per round; capped answer and context length; usage per AI shown on the setup page |
 | Self-repair | if an AI company renames a model, Hanbang switches to one your key can use |
@@ -52,6 +52,7 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 | Who | Command | What |
 |---|---|---|
 | anyone | `claude, …` / `everyone, …` / `@gemini …` / reply to an AI | call AIs |
+| anyone | `team, …` | team work: plan, research, review, conclusion (one AI is enough) |
 | anyone | `/help`, `/whoami`, `/feedback text` | help, your id, send us an idea |
 | owner | `/settings` (1:1 chat) | a fresh link to the setup page |
 | owner | `/bind`, `/unbind` | connect or disconnect a group (adding the bot as owner connects it already) |
