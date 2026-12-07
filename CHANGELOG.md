@@ -7,6 +7,9 @@
 - **Web room.** Your message shows the moment you send it; answers are fetched quickly for 45 s after you send. A big "Turn on an AI" button when none is on; "Open chat room" on the setup page.
 - **Sign-in and invite links** keep their code in the path and survive link previews (opening shows a button).
 - **Clear notices** when you call an AI that is off; busy AI models are retried, then another model is tried.
+- **Team mode from one key.** "team, …" runs plan → research → review → conclusion; with one or two AIs the same AI takes the missing roles. A "team" chip in the web room.
+- **Approve buttons in the web room** for agents (Claude Code, Codex, your bots).
+- **CI** runs the full offline test suite on every push.
 
 ## 0.8.0: web chat room (works on phones)
 - **Web room:** open your Hanbang address and chat with all your AIs in the browser. No Telegram, Discord or LINE needed. Same calling rules ("claude, …", "everyone, …"), leader mode and spending guards.
