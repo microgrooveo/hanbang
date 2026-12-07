@@ -1212,14 +1212,14 @@ await t("Bangi: free AI with no key (Workers AI); on by itself only when no othe
   assert.ok(!activeAIs({ AI: {}, FREE_ON: "0" }).length);
   assert.ok(!activeAIs({}).some((a) => a.id === "free"), "no binding, no Bangi");
   const runs = [];
-  env.AI = { run: async (m, inp) => { runs.push([m, inp]); if (m.includes("gemma")) throw new Error("5007: No such model"); return { choices: [{ message: { content: "방이예요, 안녕하세요!" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }; } };
+  env.AI = { run: async (m, inp) => { runs.push([m, inp]); if (m.includes("mistral")) throw new Error("5007: No such model"); return { choices: [{ message: { content: "방이예요, 안녕하세요!" }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }; } };
   await adm2("/admin/save", { FREE_ON: "1" }); mod._test.invalidateConfig();
   const before = (await (await roomPost("/admin/room/msgs", { since: 0 })).json()).msgs.slice(-1)[0].id;
   await roomPost("/admin/room/send", { text: "방이, 안녕" });
   await new Promise((r) => setTimeout(r, 300));
   const m = (await (await roomPost("/admin/room/msgs", { since: before })).json()).msgs;
   assert.ok(m.some((x) => x.source === "ai" && x.who.startsWith("Bangi") && x.text.includes("방이예요")), JSON.stringify(m));
-  assert.equal(runs[0][0], "@cf/google/gemma-4-26b-a4b-it"); assert.ok(runs.length >= 2, "falls back to the next model");
+  assert.equal(runs[0][0], "@cf/mistralai/mistral-small-3.1-24b-instruct"); assert.ok(runs.length >= 2, "falls back to the next model");
   env.AI = { run: async () => { throw new Error("4006: you have used up your daily free allocation of 10,000 neurons"); } };
   await roomPost("/admin/room/send", { text: "bangi, again" });
   await new Promise((r) => setTimeout(r, 300));

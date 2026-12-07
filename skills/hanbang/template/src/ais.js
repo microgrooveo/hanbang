@@ -6,8 +6,10 @@ export const CATALOG = [
   // Bangi: a free AI that needs no key at all. It runs on Cloudflare Workers AI in the owner's own account
   // (free daily allowance), so a new install can chat right away. On by itself until another AI is added.
   { id: "free", label: "Bangi", maker: "Workers AI", kind: "workersai", names: ["bangi", "방이", "バンギ"],
-    keyField: null, modelField: "FREE_MODEL", model: "@cf/google/gemma-4-26b-a4b-it",
-    fallbacks: ["@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+    // Measured on Workers AI (Dec 2026): Mistral Small 3.1 answers a short Korean or English line in about 0.5 s and a
+    // full guide in about 12 s; models that "think" first (Gemma 4, GLM) took 4–23 s for the same and are not used.
+    keyField: null, modelField: "FREE_MODEL", model: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    fallbacks: ["@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
     ko: ["키가 필요 없어요. 설치하자마자 켜져 있어요", "Cloudflare 무료 사용량 안에서 돌아가요(하루 가벼운 대화 수백 번 정도)", "다른 AI를 켜면 방이는 저절로 쉬어요. 같이 쓰려면 아래에서 '항상 켜기'"],
     en: ["No key needed: it is on as soon as you install", "Runs inside Cloudflare's free daily allowance (a few hundred short chats a day)", "When you add another AI, Bangi rests by itself. Choose 'Always on' below to keep it"] },
   { id: "claude", label: "Claude", maker: "Anthropic", kind: "anthropic", names: ["클로드", "claude"],

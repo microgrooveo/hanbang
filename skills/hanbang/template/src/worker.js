@@ -667,7 +667,7 @@ async function callProvider(env, p, transcript, lang, refs, step = {}) {
   try {
     // A full answer (report, step by step, team conclusion) gets the stronger sibling of a "lite" model,
     // with a short time limit; if it is slow or missing, the usual fast model answers instead.
-    if (step.long && smarter(p)) { try { return await callProviderOnce(env, { ...p, model: smarter(p) }, transcript, lang, refs, { ...step, timeout: 12000 }); } catch {} }
+    if (step.long && smarter(p)) { try { return await callProviderOnce(env, { ...p, model: smarter(p) }, transcript, lang, refs, { ...step, timeout: 10000 }); } catch {} }
     return await callProviderOnce(env, p, transcript, lang, refs, step);
   } catch (e) {
     const msg = String((e && e.message) || e);
@@ -744,12 +744,15 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
 async function workersAI(env, p, sys, user, OUT, lang) {
   if (!env.AI) throw new Error(lang === "ko" ? "Workers AI 연결(AI binding)이 없어요. 최신 버전으로 업데이트해 주세요" : "Workers AI is not connected (no AI binding). Update Hanbang");
   const models = [...new Set([p.model, ...(p.fallbacks || [])].filter(Boolean))];
+  const t0 = Date.now(), BUDGET = 24000; // the whole answer has to fit in one short background task
   let last;
   for (const m of models) {
+    const left = BUDGET - (Date.now() - t0);
+    if (left < 3000) break;
     try {
       const r = await Promise.race([
-        env.AI.run(m, { messages: [{ role: "system", content: sys }, { role: "user", content: user }], max_tokens: OUT }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("timed out after 20 s")), 20000)),
+        env.AI.run(m, { messages: [{ role: "system", content: sys }, { role: "user", content: user }], max_tokens: Math.min(OUT, 1400) }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error(`no answer within ${Math.round(left / 1000)} s`)), left)),
       ]);
       const u = r && r.usage || {};
       await recordUsage(env, p, u.prompt_tokens, u.completion_tokens);
