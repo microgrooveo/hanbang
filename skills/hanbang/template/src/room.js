@@ -98,7 +98,7 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
     let typing = null;
     if (ty) { const [who, ts] = String(ty.v).split("|"); if (now() - Number(ts) < 40) typing = who; }
     const lastAi = await env.DB.prepare("SELECT who, ts FROM messages WHERE chat_id = ? AND source = 'ai' ORDER BY id DESC LIMIT 1").bind(ROOM).first();
-    if (typing && lastAi && ty && lastAi.ts >= Number(String(ty.v).split("|")[1]) && lastAi.who === typing) typing = null;
+    if (typing && lastAi && ty && lastAi.ts >= Number(String(ty.v).split("|")[1]) && String(lastAi.who).startsWith(typing)) typing = null;
     return json({ msgs: rows.results || [], typing });
   }
 

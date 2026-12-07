@@ -556,7 +556,8 @@ async function runAIs(env, chatId, providers, replyTo, lang, refs = "", step = {
     const tag = step.role === "plan" ? ` · ${s.lead_plan}` : step.role === "conclude" ? ` · ${s.lead_final}` : step.persona ? ` · ${step.persona}` : "";
     if (platformOf(chatId) !== "tg") {
       const ids = await sayLong(env, chatId, answer, replyTo, null, true, { sender: p.label + tag });
-      await saveMsg(env, chatId, p.label, answer, "ai", ids[0] || null);
+      await saveMsg(env, chatId, platformOf(chatId) === "wb" ? p.label + tag : p.label, answer, "ai", ids[0] || null); // the web room shows the role
+
       continue;
     }
     // Optional: each AI speaks from its own Telegram bot (TG_TOKEN_CLAUDE / _GEMINI / _GPT), so it shows up
