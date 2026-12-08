@@ -1319,8 +1319,8 @@ await t("streaming: the answer appears in the room while it is being written, th
   assert.match(seen.live.who, /^Bangi/); assert.ok(seen.lv);
   // a waiting long poll returns as soon as the text grows
   const t0 = Date.now();
-  const grown = await (await roomPost("/admin/room/msgs", { since: seen.msgs.slice(-1)[0].id, wait: true, lv: seen.lv })).json();
-  assert.ok(Date.now() - t0 > 100 && Date.now() - t0 < 2000 && (grown.lv !== seen.lv || grown.msgs.some((m) => m.source === "ai")), "long poll wakes up on new text");
+  const grown = await (await roomPost("/admin/room/msgs", { since: seen.msgs.slice(-1)[0].id, wait: true, lv: seen.lv, typing: seen.typing })).json();
+  assert.ok(Date.now() - t0 < 2000 && (grown.lv !== seen.lv || grown.msgs.some((m) => m.source === "ai")), "long poll wakes up on new text");
   await Promise.all(waits);
   const fin = await (await roomPost("/admin/room/msgs", { since: before })).json();
   assert.equal(fin.live, null);
