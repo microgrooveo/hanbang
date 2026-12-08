@@ -1,6 +1,6 @@
 {
   "name": "hanbang",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "private": true,
   "description": "Every AI assistant in one group chat: your own web room, Slack, Discord or Telegram. Self-hosted on your free Cloudflare account.",
   "license": "MIT",

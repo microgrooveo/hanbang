@@ -1,5 +1,5 @@
 // Shared helpers used by the worker, the platforms (Telegram, Discord, LINE) and the setup page.
-export const VERSION = "0.11.0"; // keep in step with package.json
+export const VERSION = "0.12.0"; // keep in step with package.json
 import { L } from "./i18n.js";
 
 export const ENC = new TextEncoder();

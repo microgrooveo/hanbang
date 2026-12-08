@@ -107,6 +107,27 @@ globalThis.fetch = async (u, opt = {}) => {
   if (u.startsWith("https://api.openai.com/")) { aiCalls.push(["gpt", body]); return ok({ output: [{ content: [{ type: "output_text", text: "GPT 답변" }] }] }); }
   throw new Error("unexpected fetch " + u);
 };
+// Streaming (web rooms): answer through the plain mock above, then send it back as server-sent events,
+// in small pieces, the way each AI service streams.
+const plainFetch = globalThis.fetch;
+const streamCalls = [];
+globalThis.fetch = async (u, opt = {}) => {
+  let b = null; try { b = JSON.parse(opt.body || "null"); } catch {}
+  const isStream = (b && b.stream === true) || String(u).includes(":streamGenerateContent");
+  if (!isStream) return plainFetch(u, opt);
+  streamCalls.push(String(u));
+  const nb = { ...b }; delete nb.stream; delete nb.stream_options;
+  const res = await plainFetch(String(u).replace(":streamGenerateContent?alt=sse", ":generateContent"), { ...opt, body: JSON.stringify(nb) });
+  if (!res.ok) return res;
+  const j = await res.json();
+  const parts = (t) => String(t).match(/.{1,3}/gsu) || [];
+  let ev = [];
+  if (u.includes("anthropic")) ev = [{ type: "message_start", message: { usage: { input_tokens: 5 } } }, ...parts((j.content || []).map((c) => c.text).join("")).map((t) => ({ type: "content_block_delta", delta: { type: "text_delta", text: t } })), { type: "message_delta", delta: { stop_reason: j.stop_reason }, usage: { output_tokens: 3 } }];
+  else if (u.includes("generativelanguage")) ev = parts(((((j.candidates || [])[0] || {}).content || {}).parts || []).map((x) => x.text).join("")).map((t) => ({ candidates: [{ content: { parts: [{ text: t }] } }] }));
+  else if (u.includes("api.openai.com")) ev = [...parts((j.output || []).flatMap((o) => o.content || []).map((c) => c.text).join("")).map((t) => ({ type: "response.output_text.delta", delta: t })), { type: "response.completed", response: { status: "completed", usage: {} } }];
+  else { const c = (j.choices || [])[0] || {}; ev = [...parts((c.message || {}).content || "").map((t) => ({ choices: [{ delta: { content: t } }] })), { choices: [{ delta: {}, finish_reason: c.finish_reason || "stop" }], citations: j.citations }]; }
+  return new Response(ev.map((e) => "data: " + JSON.stringify(e) + "\r\n\r\n").join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+};
 
 const env = {
   DB: D1, TG_TOKEN: "t", TG_WEBHOOK_SECRET: "hooksecret", ADMIN_KEY: "adminkey12345",
@@ -1090,6 +1111,8 @@ await t("rooms: owner makes a room, invites one person (1:1), guests see only th
   assert.equal((await roomPost("/admin/room/create", { title: "x" }, ck, cs)).status, 403);
   const page = await (await call("/admin/room?r=" + encodeURIComponent(c.id), { headers: { cookie: ownerCk } })).text();
   assert.match(page, /"room":"wb:/);
+  assert.match(page, /id="nr"/, "owner sees a + button to make a room");
+  assert.doesNotMatch(h, /id="nr"/, "guests do not");
   globalThis.__plans = c.id;
 });
 await t("photos: shrunk image is stored, shown only to people in that room, caption can call an AI", async () => {
@@ -1277,5 +1300,32 @@ await t("passkeys: owner adds one in the room, then signs in with it (no passwor
   await adm2("/admin/passkey/delete", { id: list.passkeys[0].id });
   assert.equal((await (await adm2("/admin/passkey/list", {})).json()).passkeys.length, 0);
   db.prepare("DELETE FROM audit WHERE action = 'passkey_fail'").run();
+});
+await t("streaming: the answer appears in the room while it is being written, then becomes a normal message", async () => {
+  const words = ["Hello", " there,", " this", " is", " streaming."];
+  env.AI = { run: async (m, inp) => {
+    if (!inp.stream) return { response: words.join("") };
+    const enc = new TextEncoder();
+    return new ReadableStream({ async start(c) { for (const w of words) { c.enqueue(enc.encode("data: " + JSON.stringify({ response: w }) + "\n\n")); await new Promise((r) => setTimeout(r, 300)); } c.enqueue(enc.encode("data: [DONE]\n\n")); c.close(); } });
+  } };
+  await adm2("/admin/save", { FREE_ON: "1" });
+  const before = (await (await roomPost("/admin/room/msgs", { since: 0 })).json()).msgs.slice(-1)[0].id;
+  settingsMod.invalidateConfig();
+  const waits = [];
+  await worker.fetch(new Request(O + "/admin/room/send", { method: "POST", headers: { origin: O, "content-type": "application/json", cookie: ownerCk, "x-csrf": ownerCsrf }, body: JSON.stringify({ text: "bangi, talk" }) }), env, { waitUntil: (p) => waits.push(p) });
+  let seen = null;
+  for (let i = 0; i < 20 && !seen; i++) { await new Promise((r) => setTimeout(r, 150)); const r = await (await roomPost("/admin/room/msgs", { since: before })).json(); if (r.live && r.live.text.length < words.join("").length) seen = r; }
+  assert.ok(seen, "a partial answer was visible while streaming");
+  assert.match(seen.live.who, /^Bangi/); assert.ok(seen.lv);
+  // a waiting long poll returns as soon as the text grows
+  const t0 = Date.now();
+  const grown = await (await roomPost("/admin/room/msgs", { since: seen.msgs.slice(-1)[0].id, wait: true, lv: seen.lv })).json();
+  assert.ok(Date.now() - t0 > 100 && Date.now() - t0 < 2000 && (grown.lv !== seen.lv || grown.msgs.some((m) => m.source === "ai")), "long poll wakes up on new text");
+  await Promise.all(waits);
+  const fin = await (await roomPost("/admin/room/msgs", { since: before })).json();
+  assert.equal(fin.live, null);
+  assert.ok(fin.msgs.some((m) => m.source === "ai" && m.text === "Hello there, this is streaming."), JSON.stringify(fin.msgs));
+  await adm2("/admin/save", { FREE_ON: "auto" }); delete env.AI; settingsMod.invalidateConfig();
+  assert.ok(streamCalls.length > 0, "keyed AIs are asked to stream too");
 });
 console.log(`\n${pass} passed (v${mod.VERSION})`);

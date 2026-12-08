@@ -554,17 +554,19 @@ async function runAIs(env, chatId, providers, replyTo, lang, refs = "", step = {
     if (await dailyLimitHit(env)) { await notifyOncePerDay(env, chatId, "budget_day", s.budget_day); return; }
     let answer;
     await typing(env, chatId, p.bot, p.label);
+    const tag = step.role === "plan" ? ` · ${s.lead_plan}` : step.role === "conclude" ? ` · ${s.lead_final}` : step.persona ? ` · ${step.persona}` : "";
+    const live = platformOf(chatId) === "wb" ? liveWriter(env, chatId, p.label + tag) : null;
     try {
-      answer = await callProvider(env, p, await recentTranscript(env, chatId), lang, refs, step);
+      answer = await callProvider(env, p, await recentTranscript(env, chatId), lang, refs, live ? { ...step, onDelta: live.write } : step);
     } catch (e) {
       answer = null;
       await say(env, chatId, s.ai_fail(p.label, String(e.message || e).slice(0, 200)));
     }
-    if (!answer) continue;
-    const tag = step.role === "plan" ? ` · ${s.lead_plan}` : step.role === "conclude" ? ` · ${s.lead_final}` : step.persona ? ` · ${step.persona}` : "";
+    if (!answer) { if (live) await live.end(); continue; }
     if (platformOf(chatId) !== "tg") {
       const ids = await sayLong(env, chatId, answer, replyTo, null, true, { sender: p.label + tag });
       await saveMsg(env, chatId, platformOf(chatId) === "wb" ? p.label + tag : p.label, answer, "ai", ids[0] || null); // the web room shows the role
+      if (live) await live.end(); // only after the final message is saved, so the answer never blinks out
 
       continue;
     }
@@ -575,6 +577,17 @@ async function runAIs(env, chatId, providers, replyTo, lang, refs = "", step = {
     if (!ids.length) ids = await sayLong(env, chatId, `🤖 ${p.label}${tag}\n${answer}`, replyTo, null, true);
     await saveMsg(env, chatId, p.label, answer, "ai", ids[0] || null);
   }
+}
+
+// The answer being written right now, shown in the web room as it grows (one per room; steps run one by one).
+function liveWriter(env, chatId, who) {
+  let last = 0, pending = null, busy = false;
+  const flush = async () => { if (busy || pending == null) return; busy = true; const t = pending; pending = null; last = Date.now();
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)").bind(`live:${chatId}`, JSON.stringify({ who, text: t.slice(0, 8000), ts: now() })).run().catch(() => {}); busy = false; };
+  return {
+    write: async (t) => { pending = t; if (Date.now() - last >= 250) await flush(); },
+    end: async () => { await env.DB.prepare("DELETE FROM settings WHERE k = ?").bind(`live:${chatId}`).run().catch(() => {}); },
+  };
 }
 
 async function overBudget(env, chatId) {
@@ -701,6 +714,13 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
   if (!p.model) throw new Error(lang === "en" ? "no model chosen; open /settings" : "모델이 정해지지 않았어요. /settings 에서 골라 주세요");
   const OUT = step.long ? MAX_OUT_LONG : MAX_OUT;
   const cut = (t, hit) => (hit && t ? t + (CUT_NOTE[lang] || CUT_NOTE.en) : t);
+  // Web room: stream the answer so it appears word by word, like a chat app. If streaming fails before
+  // any text arrived, the normal (whole answer) request below is used instead.
+  if (step.onDelta && STREAMS.has(p.kind)) {
+    const got = { any: false };
+    try { const [t, hit] = await streamProvider(env, p, sys, user, OUT, step, got); if (t) return cut(t, hit); }
+    catch (e) { if (got.any) throw e; }
+  }
   if (p.kind === "anthropic") {
     const r = await postJSON(env, "https://api.anthropic.com/v1/messages", { "x-api-key": p.key, "anthropic-version": "2023-06-01" },
       { model: p.model, max_tokens: OUT, system: sys, messages: [{ role: "user", content: user }] });
@@ -738,6 +758,87 @@ async function callProviderOnce(env, p, transcript, lang, refs, step = {}) {
     return t;
   }
   return null;
+}
+
+// ---------- streaming ----------
+const STREAMS = new Set(["anthropic", "gemini", "openai", "chat", "workersai"]);
+async function* sseEvents(body) {
+  const rd = body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await rd.read();
+    if (value) buf += dec.decode(value, { stream: true }).replace(/\r/g, "");
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i + 2);
+      const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+      if (data && data !== "[DONE]") { try { yield JSON.parse(data); } catch {} }
+    }
+    if (done) break;
+  }
+}
+async function streamFetch(env, url, headers, body, timeout) {
+  const res = await aiFetch(env, url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }, timeout || AI_TIMEOUT_MS);
+  if (!res.ok || !res.body) { const t = await res.text().catch(() => ""); throw new Error(`HTTP ${res.status}: ${t.slice(0, 200)}`); }
+  if (!/event-stream/.test(res.headers.get("content-type") || "")) throw new Error("not a stream");
+  return res.body;
+}
+const noThink = (t) => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "");
+async function streamProvider(env, p, sys, user, OUT, step, got) {
+  let text = "", hit = false, inT = 0, outT = 0, cites = null;
+  const push = async (d) => { if (!d) return; text += d; got.any = true; const show = noThink(text).trim(); if (show) await step.onDelta(show); };
+  if (p.kind === "anthropic") {
+    const body = await streamFetch(env, "https://api.anthropic.com/v1/messages", { "x-api-key": p.key, "anthropic-version": "2023-06-01" },
+      { model: p.model, max_tokens: OUT, system: sys, messages: [{ role: "user", content: user }], stream: true }, step.timeout);
+    for await (const e of sseEvents(body)) {
+      if (e.type === "message_start") inT = ((e.message || {}).usage || {}).input_tokens || 0;
+      else if (e.type === "content_block_delta" && e.delta && e.delta.type === "text_delta") await push(e.delta.text);
+      else if (e.type === "message_delta") { hit = (e.delta || {}).stop_reason === "max_tokens"; outT = (e.usage || {}).output_tokens || outT; }
+      else if (e.type === "error") throw new Error((e.error || {}).message || "stream error");
+    }
+  } else if (p.kind === "gemini") {
+    const body = await streamFetch(env, `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse`, { "x-goog-api-key": p.key },
+      { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: OUT * 2, ...geminiThinking(p.model) } }, step.timeout);
+    for await (const e of sseEvents(body)) {
+      const c0 = (e.candidates || [])[0] || {};
+      for (const x of ((c0.content || {}).parts || [])) if (!x.thought && x.text) await push(x.text);
+      if (c0.finishReason) hit = c0.finishReason === "MAX_TOKENS";
+      if (e.usageMetadata) { inT = e.usageMetadata.promptTokenCount || inT; outT = e.usageMetadata.candidatesTokenCount || outT; }
+      if (e.error) throw new Error(e.error.message || "stream error");
+    }
+  } else if (p.kind === "openai") {
+    const body = await streamFetch(env, "https://api.openai.com/v1/responses", { authorization: `Bearer ${p.key}` },
+      { model: p.model, instructions: sys, input: user, max_output_tokens: OUT * 2, stream: true }, step.timeout);
+    for await (const e of sseEvents(body)) {
+      if (e.type === "response.output_text.delta") await push(e.delta);
+      else if (e.type === "response.completed" || e.type === "response.incomplete") { const r = e.response || {}; hit = r.status === "incomplete"; inT = (r.usage || {}).input_tokens || 0; outT = (r.usage || {}).output_tokens || 0; }
+      else if (e.type === "error" || e.type === "response.failed") throw new Error((e.error || (e.response || {}).error || {}).message || "stream error");
+    }
+  } else if (p.kind === "chat") {
+    const body = await streamFetch(env, `${String(p.base).replace(/\/+$/, "")}/chat/completions`, { authorization: `Bearer ${p.key}` },
+      { model: p.model, max_tokens: OUT, messages: [{ role: "system", content: sys }, { role: "user", content: user }], stream: true, stream_options: { include_usage: true } }, step.timeout);
+    for await (const e of sseEvents(body)) {
+      const c = (e.choices || [])[0];
+      if (c && c.delta && typeof c.delta.content === "string") await push(c.delta.content);
+      if (c && c.finish_reason) hit = c.finish_reason === "length";
+      if (e.usage) { inT = e.usage.prompt_tokens || 0; outT = e.usage.completion_tokens || 0; }
+      if (Array.isArray(e.citations) && e.citations.length) cites = e.citations;
+    }
+  } else if (p.kind === "workersai") {
+    if (!env.AI) throw new Error("no AI binding");
+    const stream = await env.AI.run(p.model, { messages: [{ role: "system", content: sys }, { role: "user", content: user }], max_tokens: Math.min(OUT, 1400), stream: true });
+    for await (const e of sseEvents(stream)) {
+      const c = (e.choices || [])[0];
+      if (typeof e.response === "string") await push(e.response);
+      else if (c && c.delta && typeof c.delta.content === "string") await push(c.delta.content);
+      if (c && c.finish_reason) hit = c.finish_reason === "length";
+      if (e.usage) { inT = e.usage.prompt_tokens || 0; outT = e.usage.completion_tokens || 0; }
+    }
+  }
+  await recordUsage(env, p, inT, outT);
+  let out = noThink(text).trim();
+  if (out && cites) out += "\n\n" + cites.slice(0, 5).map((u, i) => `[${i + 1}] ${u}`).join("\n");
+  return [out, hit];
 }
 
 // Bangi, the free AI: Cloudflare Workers AI in the owner's own account. No key; tries the next model if one is missing.

@@ -34,7 +34,7 @@ Add this repository as a skill and tell Claude Code **"install Hanbang"**. It ru
 | Chat apps | Web room (phone app via Add to Home Screen), Slack, Telegram, Discord (slash commands). LINE also works. |
 | Free AI | **Bangi** answers with no API key (Cloudflare Workers AI, free daily allowance), so a new install chats right away |
 | Sign-in | setup password, or a **passkey** (Face ID, fingerprint) that syncs to your other devices |
-| Web room | several rooms (a room with one invited person is a 1:1 room), photos, search, download a chat as text, phone notifications, sign in on another device with a one-time link |
+| Web room | answers stream in word by word; several rooms (＋ button) (a room with one invited person is a 1:1 room), photos, search, download a chat as text, phone notifications, sign in on another device with a one-time link |
 | Answers | short chat replies by default; ask for a report, "in detail" or "step by step" and you get a full answer (Gemini switches to its stronger model for it). A cut answer says so ("continue" gets the rest) |
 | Team mode | `team, …` runs plan → research → review → conclusion. **Works with a single AI key** (about 4 calls). With 3+ AIs, one leads and the others take parts. |
 | Your data | Notion and Google Drive, read only: only what you share, only for the owner, only in groups with `/data on` |

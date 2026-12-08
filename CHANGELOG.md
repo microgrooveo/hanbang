@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+
+- **Answers stream in, word by word,** in the web room (Claude, Gemini, GPT, OpenAI-compatible AIs and Bangi), like a chat app. The first words show within about a second instead of waiting for the whole answer.
+- **＋ button** in the room header (owner) to make a new room in one tap.
+
 ## 0.11.0
 
 - **Bangi, a free AI with no key.** Runs on Cloudflare Workers AI in your own account (free daily allowance). A new install chats right away; Bangi rests by itself when you add another AI (or keep it always on).

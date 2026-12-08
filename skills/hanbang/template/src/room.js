@@ -162,19 +162,24 @@ export async function handleRoom(req, cfg, url, ctx, api, signIn) {
       const lastAi = await env.DB.prepare("SELECT who, ts FROM messages WHERE chat_id = ? AND source = 'ai' ORDER BY id DESC LIMIT 1").bind(room).first();
       return lastAi && lastAi.ts >= Number(ts) && String(lastAi.who).startsWith(w) ? null : w;
     };
+    // An answer being written right now (streaming): sent as it grows, checked 4 times a second while it lasts.
+    const readLive = async () => { const r = await env.DB.prepare("SELECT v FROM settings WHERE k = ?").bind(`live:${room}`).first(); if (!r) return null; try { const x = JSON.parse(r.v); return now() - x.ts < 60 ? x : null; } catch { return null; } };
+    const sig = (x) => (x ? `${x.who}|${x.text.length}` : "");
     let typing = await readTyping();
-    while (Date.now() < until) {
+    let live = await readLive();
+    while (Date.now() < until && sig(live) === String(body.lv || "")) {
       const n = await env.DB.prepare("SELECT id FROM messages WHERE chat_id = ? AND id > ? LIMIT 1").bind(room, since).first();
       if (n) break;
       const ty = await readTyping();
       if (ty !== (body.typing || null)) { typing = ty; break; }
-      await sleep(1000);
+      await sleep(live || ty ? 250 : 1000);
+      live = await readLive();
     }
     const rows = since
       ? await env.DB.prepare("SELECT id, who, text, source, ts FROM messages WHERE chat_id = ? AND id > ? ORDER BY id LIMIT 100").bind(room, since).all()
       : await env.DB.prepare("SELECT * FROM (SELECT id, who, text, source, ts FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 60) ORDER BY id").bind(room).all();
-    if ((rows.results || []).length) typing = await readTyping();
-    return json({ msgs: rows.results || [], typing });
+    if ((rows.results || []).length) { typing = await readTyping(); live = await readLive(); }
+    return json({ msgs: rows.results || [], typing, live: live ? { who: live.who, text: live.text } : null, lv: sig(live) });
   }
 
   if (p === "/admin/room/send") {
@@ -309,7 +314,7 @@ header{display:flex;align-items:center;gap:4px;padding:calc(env(safe-area-inset-
 .m{max-width:88%;margin:0 0 10px;padding:9px 12px;border-radius:16px;white-space:pre-wrap;word-wrap:break-word;border:1px solid var(--line);background:var(--ai)}
 .m.me{margin-left:auto;background:var(--me);border-color:transparent}.m.sys{max-width:100%;background:none;border:0;color:var(--mut);font-size:13px;text-align:center}
 .m img.ph{display:block;max-width:100%;max-height:360px;border-radius:12px;margin:2px 0 4px;cursor:zoom-in}
-.who{font-size:12px;color:var(--mut);margin-bottom:2px}.m code{font-family:ui-monospace,monospace;background:rgba(127,127,127,.15);padding:1px 4px;border-radius:5px}.m pre{white-space:pre-wrap;background:rgba(127,127,127,.12);padding:8px;border-radius:8px;margin:6px 0}
+.who{font-size:12px;color:var(--mut);margin-bottom:2px}.cur{animation:bl 1s steps(2) infinite;color:var(--acc)}@keyframes bl{50%{opacity:0}}.m code{font-family:ui-monospace,monospace;background:rgba(127,127,127,.15);padding:1px 4px;border-radius:5px}.m pre{white-space:pre-wrap;background:rgba(127,127,127,.12);padding:8px;border-radius:8px;margin:6px 0}
 .ty{color:var(--mut);font-size:13px;padding:0 14px 6px;min-height:20px}.empty{color:var(--mut);text-align:center;padding:30px 20px;font-size:14px}.empty .go{display:inline-block;margin-top:6px;background:var(--acc);color:#fff;text-decoration:none;font-weight:600;font-size:16px;padding:12px 20px;border-radius:12px}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:6px 10px 0}.chips button{flex:none;font:inherit;font-size:13px;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
 form#f{display:flex;gap:6px;align-items:flex-end;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px);background:var(--card);border-top:1px solid var(--line);margin-top:6px}
@@ -328,7 +333,7 @@ function roomBody(lang, me, ais, room, title, vapid) {
   const t = TX[lang] || TX.en;
   const D = JSON.stringify({ t, ais, owner: me.kind === "owner", me: me.kind === "owner" ? "Owner" : me.name, csrf: me.csrf, room, vapid }).replace(/</g, "\\u003c");
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  return `<header><button id="rt" aria-label="${t.rooms}">${esc(title)} ▾</button><button class="ib" id="sq" aria-label="${t.search}">🔍</button><button class="ib" id="nt" aria-label="${t.notify}" hidden>🔔</button>${me.kind === "owner" ? `<button class="ib" id="inv">${t.invite}</button><a class="ib" href="/admin" aria-label="${t.settings}">⚙︎</a>` : ""}</header>
+  return `<header><button id="rt" aria-label="${t.rooms}">${esc(title)} ▾</button>${me.kind === "owner" ? `<button class="ib" id="nr" title="${t.new_room}" aria-label="${t.new_room}">＋</button>` : ""}<button class="ib" id="sq" aria-label="${t.search}">🔍</button><button class="ib" id="nt" aria-label="${t.notify}" hidden>🔔</button>${me.kind === "owner" ? `<button class="ib" id="inv">${t.invite}</button><a class="ib" href="/admin" aria-label="${t.settings}">⚙︎</a>` : ""}</header>
 <div id="log"></div><div class="ty" id="ty"></div><div class="chips" id="chips"></div><div class="hint" id="hint"></div>
 <form id="f"><button type="button" id="pick" aria-label="${t.photo}">📷</button><input type="file" id="file" accept="image/*" hidden><textarea id="tx" rows="1" placeholder="${t.ph}" autocomplete="off"></textarea><button class="send">${t.send}</button></form>
 <dialog id="dlg"><b>${t.invite}</b><p class="note">${t.invite_room}</p><input id="nm" placeholder="${t.invite_name}" maxlength="30"><div class="row"><button class="pri" id="mk">${t.invite_go}</button> <button id="cl">✕</button></div><div id="out"></div><p><b>${t.people}</b></p><div id="ppl"></div></dialog>
@@ -355,9 +360,11 @@ function add(m){const log=$("#log");if(!m.pending&&m.source==="tg"&&m.who===D.me
  for(const b of d.querySelectorAll("[data-apv]"))b.onclick=async()=>{for(const x of d.querySelectorAll("[data-apv]"))x.disabled=true;await api("/admin/room/approve",{id:b.dataset.apv,ok:!!b.dataset.ok})};
  for(const i of d.querySelectorAll("img.ph"))i.onclick=()=>window.open(i.src,"_blank");
  log.appendChild(d)}
-async function poll(wait){if(busy)return;busy=true;try{const r=await api("/admin/room/msgs",{since:last,wait:!!wait,typing:typingNow});const log=$("#log");const near=log.scrollHeight-log.scrollTop-log.clientHeight<160;for(const m of r.msgs||[]){add(m);last=Math.max(last,m.id)}
+let lvNow="";
+function showLive(x){let el=$("#live");if(!x){if(el)el.remove();return}if(!el){el=document.createElement("div");el.id="live";el.className="m"}$("#log").appendChild(el);el.innerHTML='<div class="who">'+esc(x.who)+' · AI</div>'+md(x.text)+'<span class="cur">▍</span>'}
+async function poll(wait){if(busy)return;busy=true;try{const r=await api("/admin/room/msgs",{since:last,wait:!!wait,typing:typingNow,lv:lvNow});const log=$("#log");const near=log.scrollHeight-log.scrollTop-log.clientHeight<160;for(const m of r.msgs||[]){add(m);last=Math.max(last,m.id)}lvNow=r.lv||"";showLive(r.live);
  if(!last&&!$(".empty")&&!log.children.length)log.innerHTML='<div class="empty">'+esc(D.ais.length?T.empty:T.no_ai)+(!D.ais.length&&D.owner?'<p><a class="go" href="/admin">'+esc(T.turn_on)+"</a></p>":"")+"</div>";
- typingNow=r.typing||null;$("#ty").textContent=r.typing?r.typing+" "+T.thinking:"";if(near||(r.msgs||[]).length)log.scrollTop=log.scrollHeight}catch(e){await sleep(3000)}busy=false}
+ typingNow=r.typing||null;$("#ty").textContent=r.typing&&!r.live?r.typing+" "+T.thinking:"";if(near||(r.msgs||[]).length)log.scrollTop=log.scrollHeight}catch(e){await sleep(3000)}busy=false}
 (async function loop(){await poll(false);for(;;){if(document.hidden){await sleep(1500);continue}await poll(true)}})();
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)poll(false)});
 $("#chips").innerHTML=D.ais.map(a=>'<button data-n="'+esc(a.label)+'">'+esc(a.label)+"</button>").join("")+(D.ais.length>1?'<button data-n="'+esc(T.everyone)+'">'+esc(T.everyone)+"</button>":"")+(D.ais.length?'<button data-n="'+esc(T.team)+'" title="'+esc(T.team_tip)+'">👥 '+esc(T.team)+"</button>":"");
@@ -384,6 +391,7 @@ $("#rt").onclick=async()=>{const r=await api("/admin/room/rooms");$("#rl").inner
   $("#dv").onclick=async()=>{const c=await api("/admin/room/device");if(!c.link)return;$("#dvo").innerHTML='<div class="link">'+esc(c.link)+'</div><button id="dvs">'+(navigator.share?esc(T.share):"Copy")+"</button>";$("#dvs").onclick=async()=>{try{if(navigator.share)await navigator.share({title:"Hanbang",url:c.link});else{await navigator.clipboard.writeText(c.link);$("#dvs").textContent=T.copied}}catch(e){}}}}
  for(const b of document.querySelectorAll("[data-del]"))b.onclick=async()=>{if(!confirm(T.del_confirm))return;await fetch("/admin/room/delete",{method:"POST",headers:{"content-type":"application/json","x-csrf":D.csrf},body:JSON.stringify({room:b.dataset.del})});if(b.dataset.del===D.room)location.href="/admin/room";else $("#rt").onclick()};
  $("#rd").showModal()};
+if($("#nr"))$("#nr").onclick=async()=>{await $("#rt").onclick();const n=$("#rn");if(n){n.scrollIntoView({block:"center"});n.focus()}};
 // Search and export
 $("#sq").onclick=()=>{$("#sres").innerHTML="";$("#exp").href="/admin/room/export?r="+encodeURIComponent(D.room);$("#sd").showModal();$("#sqi").focus()};
 $("#sqi").onkeydown=async e=>{if(e.key!=="Enter"||e.isComposing)return;e.preventDefault();const r=await api("/admin/room/search",{q:$("#sqi").value});$("#sres").innerHTML=(r.msgs||[]).map(m=>'<div class="sr"><div class="who">'+esc(m.who)+" · "+new Date(m.ts*1000).toLocaleString()+"</div>"+md(m.text.replace(/^\[photo:\d+\]\n?/,"📷 "))+"</div>").join("")||'<p class="note">'+esc(T.no_results)+"</p>"};
