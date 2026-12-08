@@ -28,6 +28,10 @@ FEEDBACK_URL = "https://github.com/microgrooveo/hanbang/issues/new"  # where /fe
 [ai]
 binding = "AI"
 
+# Run next to the database when that is faster (every message reads and writes it several times).
+[placement]
+mode = "smart"
+
 [triggers]
 crons = ["17 3 * * *"]      # daily cleanup of old messages
 

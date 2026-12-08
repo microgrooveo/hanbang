@@ -9,6 +9,9 @@
   "triggers": { "crons": ["17 3 * * *"] },
   // Bangi, the free AI that needs no key, runs on Workers AI in your own account (free daily allowance).
   "ai": { "binding": "AI" },
+  // Smart Placement runs the Worker next to its database when that is faster for the people using it
+  // (every chat message reads and writes the database several times).
+  "placement": { "mode": "smart" },
   // AI calls refused for their location (e.g. Gemini in some countries) are retried from this
   // small Durable Object in western North America. Everything else runs near the user.
   "durable_objects": { "bindings": [{ "name": "EGRESS", "class_name": "AiEgress" }] },
