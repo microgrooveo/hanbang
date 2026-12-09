@@ -1,0 +1,139 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" content="#5b3fd6"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">
+<title>Hanbang</title>
+<style>
+:root{--bg:#f7f6f3;--card:#fff;--fg:#1f1d24;--mut:#6f6b78;--line:#e8e5ee;--acc:#5b3fd6;--me:#5b3fd6;--mefg:#fff;--ai:#fff7da}
+@media(prefers-color-scheme:dark){:root{--bg:#141318;--card:#1e1c25;--fg:#eceaf2;--mut:#a09cab;--line:#2d2a37;--me:#6a4fe6;--ai:#2c2716}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}html,body{height:100%;margin:0}
+body{font:16px/1.5 system-ui,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column}
+button{font:inherit;cursor:pointer}
+.top{display:flex;align-items:center;gap:6px;padding:calc(env(safe-area-inset-top) + 10px) 10px 10px 14px;background:var(--card);border-bottom:1px solid var(--line)}
+.top h1{flex:1;margin:0;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{border:0;background:none;color:var(--acc);font-weight:600;padding:8px 10px;min-height:40px;border-radius:10px}
+.wrap{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.center{max-width:420px;margin:0 auto;padding:12vh 24px 40px;text-align:center}
+.logo{width:76px;height:76px}
+.big{font-size:28px;font-weight:800;margin:14px 0 4px}.sub{color:var(--mut);margin:0 0 28px}
+.btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:14px 16px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-weight:600;text-decoration:none;font-size:16px}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.or{color:var(--mut);font-size:13px;margin:18px 0}
+input.f{width:100%;font:inherit;font-size:16px;padding:13px 14px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);margin-bottom:10px}
+.small{font-size:12px;color:var(--mut);margin-top:22px}.small a{color:var(--mut)}
+.list{max-width:640px;margin:0 auto;padding:8px 0 100px}
+.row{display:flex;align-items:center;gap:12px;padding:12px 16px;text-decoration:none;color:var(--fg);border-bottom:1px solid var(--line)}
+.av{width:44px;height:44px;border-radius:14px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;flex:none;font-size:18px}
+.row b{display:block}.row span{color:var(--mut);font-size:13px}
+.fab{position:fixed;right:18px;bottom:calc(env(safe-area-inset-bottom) + 18px);background:var(--acc);color:#fff;border:0;border-radius:18px;padding:15px 20px;font-weight:700;box-shadow:0 6px 20px rgba(91,63,214,.35)}
+.empty{text-align:center;color:var(--mut);padding:60px 24px}
+#log{flex:1;overflow-y:auto;padding:14px 12px 6px;-webkit-overflow-scrolling:touch}
+.m{display:flex;gap:8px;margin:0 0 10px;align-items:flex-end}.m .b{max-width:80%;padding:9px 13px;border-radius:18px;background:var(--card);border:1px solid var(--line);white-space:pre-wrap;word-wrap:break-word}
+.m.me{justify-content:flex-end}.m.me .b{background:var(--me);color:var(--mefg);border-color:transparent;border-bottom-right-radius:6px}
+.m.ai .b{background:var(--ai);border-color:transparent;border-bottom-left-radius:6px}
+.m .who{font-size:12px;color:var(--mut);margin:0 0 2px 2px}
+.m .pa{width:30px;height:30px;border-radius:10px;flex:none;background:#ddd;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff}
+.m.sys{justify-content:center}.m.sys .b{background:none;border:0;color:var(--mut);font-size:13px;padding:2px}
+.pending{opacity:.55}.cur{animation:bl 1s steps(2) infinite;color:var(--acc)}@keyframes bl{50%{opacity:0}}
+.b code{font-family:ui-monospace,monospace;background:rgba(127,127,127,.18);padding:1px 4px;border-radius:5px}.b pre{white-space:pre-wrap;background:rgba(127,127,127,.14);padding:8px;border-radius:8px;margin:6px 0}
+.b a{color:inherit}
+#ty{color:var(--mut);font-size:13px;min-height:20px;padding:0 16px}
+#hint{margin:6px 12px;padding:10px 12px;border-radius:12px;background:var(--card);border:1px dashed var(--line);font-size:13px;color:var(--mut)}
+form.c{display:flex;gap:6px;align-items:flex-end;padding:8px 10px calc(env(safe-area-inset-bottom) + 8px);background:var(--card);border-top:1px solid var(--line)}
+form.c textarea{flex:1;font:inherit;font-size:16px;resize:none;max-height:150px;padding:10px 14px;border:1px solid var(--line);border-radius:20px;background:var(--bg);color:var(--fg)}
+#aib{border:1px solid var(--line);background:var(--bg);border-radius:20px;min-height:44px;padding:0 12px;font-weight:700;color:var(--mut)}
+#aib.on{background:var(--acc);border-color:var(--acc);color:#fff}
+form.c .send{border:0;border-radius:20px;min-height:44px;padding:0 16px;background:var(--acc);color:#fff;font-weight:700}
+#conn{display:none;text-align:center;font-size:12px;background:#ffe6a6;color:#5a4300;padding:4px}
+dialog{border:0;border-radius:18px;padding:20px;width:min(92vw,420px);background:var(--card);color:var(--fg)}dialog::backdrop{background:rgba(0,0,0,.35)}
+dialog .btn{margin-top:8px}.link{word-break:break-all;font-size:13px;background:var(--bg);padding:10px;border-radius:10px;margin:10px 0}
+</style></head><body><div id="app" style="display:contents"></div>
+<script>
+const KO=/^ko/i.test(navigator.language||"");
+const T=KO?{tag:"사람과 AI가 함께 쓰는 단톡방",google:"Google로 계속하기",or:"또는 이름만 넣고 바로 시작",name:"내 이름",start:"시작하기",privacy:"개인정보 처리",chats:"채팅",newc:"＋ 새 채팅",empty:"아직 채팅방이 없어요.\nAI와 1:1로 시작하거나 친구를 초대해 보세요.",roomname:"채팅방 이름",create:"만들기",cancel:"취소",invite:"초대",inviteH:"친구 초대",inviteP:"이 링크를 보내면 누구나 바로 들어올 수 있어요(14일).",share:"공유하기",copy:"링크 복사",copied:"복사했어요",ph:"메시지 입력",send:"보내기",solo:"지금은 나와 AI뿐이에요. 쓰는 말에 AI가 바로 답해요. 친구를 초대하면 \"ai, …\"라고 부르거나 ✨를 눌러 AI를 부르세요.",group:"AI를 부르려면 \"ai, …\"로 시작하거나 ✨를 누르세요.",typing:"입력 중…",writing:"쓰는 중",reconn:"다시 연결하는 중…",menu:"메뉴",rename:"이름 바꾸기",exportc:"대화 내려받기",leave:"방 나가기",leaveQ:"이 방에서 나갈까요?",logout:"로그아웃",joinH:"초대받은 채팅방",me:"나",def:"내 채팅방",gone:"초대 링크가 만료됐거나 없는 방이에요."}
+:{tag:"Your group chat, with AI inside",google:"Continue with Google",or:"or just type your name",name:"Your name",start:"Start",privacy:"Privacy",chats:"Chats",newc:"＋ New chat",empty:"No chats yet.\nStart one with the AI, or invite friends.",roomname:"Chat name",create:"Create",cancel:"Cancel",invite:"Invite",inviteH:"Invite friends",inviteP:"Anyone with this link can join right away (14 days).",share:"Share",copy:"Copy link",copied:"Copied",ph:"Message",send:"Send",solo:"It's just you and the AI here, so it answers everything you write. Invite friends, then start with \"ai, …\" or tap ✨ to ask the AI.",group:"To ask the AI, start with \"ai, …\" or tap ✨.",typing:"typing…",writing:"writing",reconn:"Reconnecting…",menu:"Menu",rename:"Rename",exportc:"Download chat",leave:"Leave chat",leaveQ:"Leave this chat?",logout:"Sign out",joinH:"You're invited to a chat",me:"Me",def:"My chat",gone:"This invite link has expired or the chat is gone."};
+const $=s=>document.querySelector(s),A=$("#app");
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const md=s=>esc(s).replace(/```[a-z0-9_-]*\n?([\s\S]*?)```/gi,"<pre>$1</pre>").replace(/`([^`\n]+)`/g,"<code>$1</code>").replace(/\*\*([^*\n]+)\*\*/g,"<b>$1</b>").replace(/(https?:\/\/[^\s<]+)/g,'<a href="$1" target="_blank" rel="noopener">$1</a>');
+const STAR='<svg class="logo" viewBox="0 0 100 100"><path d="M50 10c5 0 8 4 10 11l5 12 13 1c8 1 11 4 12 8s-2 8-8 13l-9 8 3 13c2 8 1 11-2 14s-8 1-14-3l-10-7-10 7c-6 4-10 6-14 3s-4-6-2-14l3-13-9-8c-6-5-9-9-8-13s4-7 12-8l13-1 5-12c2-7 5-11 10-11z" fill="#ffc83d"/><circle cx="41" cy="52" r="5" fill="#2b2140"/><circle cx="59" cy="52" r="5" fill="#2b2140"/></svg>';
+const COLORS=["#5b3fd6","#e0567a","#1f9d8b","#e08a1f","#3a7bd5","#8a5cc7","#3b9d3a"];
+const color=s=>COLORS[[...String(s)].reduce((a,c)=>a+c.charCodeAt(0),0)%COLORS.length];
+async function api(p,b){const r=await fetch(p,{method:b?"POST":"GET",headers:b?{"content-type":"application/json","x-hb":"1"}:{},body:b?JSON.stringify(b):undefined});return r.json().catch(()=>({}))}
+let ME=null,ROOMS=[],GOOGLE=false;
+
+async function route(){const p=location.pathname;const d=await api("/api/me");ME=d.user;ROOMS=d.rooms||[];GOOGLE=!!d.google;
+ if(!ME)return signIn(p.startsWith("/j/")||p.startsWith("/r/")?p:"");
+ if(p.startsWith("/j/")){A.innerHTML='<div class="wrap"><div class="center">'+STAR+'<p class="sub">'+esc(T.gone)+'</p><a class="btn" href="/">'+esc(T.chats)+"</a></div></div>";return}
+ const m=p.match(/^\/r\/([A-Za-z0-9_-]+)$/);if(m)return room(m[1]);home()}
+
+function signIn(next){A.innerHTML='<div class="wrap"><div class="center">'+STAR+'<div class="big">Hanbang</div><p class="sub">'+esc(next.startsWith("/j/")?T.joinH:T.tag)+"</p>"+
+ (GOOGLE?'<a class="btn" href="/auth/google?next='+encodeURIComponent(next)+'"><svg width="18" height="18" viewBox="0 0 48 48"><path fill="#4285F4" d="M45 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h11.8c-.5 2.8-2.1 5.1-4.4 6.7v5.5h7.1c4.2-3.8 6.5-9.5 6.5-16.2z"/><path fill="#34A853" d="M24 46c5.9 0 10.9-2 14.5-5.3l-7.1-5.5c-2 1.3-4.5 2.1-7.4 2.1-5.7 0-10.5-3.8-12.2-9H4.5v5.7C8.1 41.1 15.5 46 24 46z"/><path fill="#FBBC05" d="M11.8 28.3c-.4-1.3-.7-2.7-.7-4.3s.3-3 .7-4.3V14H4.5C3 17 2 20.4 2 24s1 7 2.5 10l7.3-5.7z"/><path fill="#EA4335" d="M24 10.7c3.2 0 6.1 1.1 8.4 3.3l6.3-6.3C34.9 4.2 29.9 2 24 2 15.5 2 8.1 6.9 4.5 14l7.3 5.7c1.7-5.2 6.5-9 12.2-9z"/></svg>'+esc(T.google)+'</a><div class="or">'+esc(T.or)+"</div>":"")+
+ '<form method="post" action="/auth/name"><input class="f" name="name" maxlength="30" required placeholder="'+esc(T.name)+'" autocomplete="nickname"><input type="hidden" name="next" value="'+esc(next)+'"><button class="btn pri">'+esc(T.start)+'</button></form><p class="small"><a href="/privacy">'+esc(T.privacy)+"</a></p></div></div>";
+ const f=$("input.f");if(f&&!GOOGLE)f.focus()}
+
+function home(){document.title="Hanbang";
+ A.innerHTML='<div class="top"><h1>'+esc(T.chats)+'</h1><button class="ib" id="out">'+esc(T.logout)+'</button></div><div class="wrap"><div class="list">'+
+ (ROOMS.length?ROOMS.map(r=>'<a class="row" href="/r/'+r.id+'"><div class="av" style="background:'+color(r.id)+'">'+esc([...r.name][0]||"#")+'</div><div><b>'+esc(r.name)+"</b><span>"+(r.n>1?r.n+(KO?"명":" people"):"✨ AI")+"</span></div></a>").join(""):'<div class="empty">'+esc(T.empty).replace(/\n/g,"<br>")+"</div>")+
+ '</div></div><button class="fab" id="new">'+esc(T.newc)+"</button>";
+ $("#new").onclick=newRoom;$("#out").onclick=logout;
+ for(const a of document.querySelectorAll("a.row"))a.onclick=e=>{e.preventDefault();history.pushState(0,"",a.getAttribute("href"));route()}}
+function logout(){const f=document.createElement("form");f.method="post";f.action="/auth/logout";document.body.appendChild(f);f.submit()}
+function dialog(html){const d=document.createElement("dialog");d.innerHTML=html;document.body.appendChild(d);d.addEventListener("close",()=>d.remove());d.showModal();return d}
+function newRoom(){const d=dialog('<b>'+esc(T.newc.replace("＋ ",""))+'</b><input class="f" id="rn" maxlength="30" placeholder="'+esc(T.roomname)+'" style="margin-top:12px"><button class="btn pri" id="ok">'+esc(T.create)+'</button><button class="btn" id="no">'+esc(T.cancel)+"</button>");
+ $("#rn").focus();$("#no").onclick=()=>d.close();
+ const go=async()=>{const r=await api("/api/rooms",{name:$("#rn").value||T.def});if(r.id){d.close();history.pushState(0,"","/r/"+r.id);route()}};$("#ok").onclick=go;$("#rn").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)go()}}
+
+// ---------- a chat room ----------
+let ws=null,lastId=0,R=null,aiOn=false,retry=0,live=null,pingT=null;
+function room(id){R=ROOMS.find(r=>r.id===id);if(!R){history.replaceState(0,"","/");return home()}
+ document.title=R.name;lastId=0;live=null;
+ A.innerHTML='<div class="top"><button class="ib" id="back" aria-label="back">‹</button><h1>'+esc(R.name)+'</h1><button class="ib" id="inv">'+esc(T.invite)+'</button><button class="ib" id="mn" aria-label="'+esc(T.menu)+'">⋯</button></div><div id="conn">'+esc(T.reconn)+'</div><div id="log"></div><div id="ty"></div><form class="c" id="f"><button type="button" id="aib" title="AI">✨</button><textarea id="tx" rows="1" placeholder="'+esc(T.ph)+'"></textarea><button class="send">'+esc(T.send)+"</button></form>";
+ $("#back").onclick=()=>{if(ws)ws.close(4000);history.pushState(0,"","/");route()};
+ $("#inv").onclick=invite;$("#mn").onclick=menu;
+ hint();
+ const tx=$("#tx");tx.oninput=()=>{tx.style.height="auto";tx.style.height=Math.min(tx.scrollHeight,150)+"px";typing()};
+ tx.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&!/iphone|ipad|android/i.test(navigator.userAgent)){e.preventDefault();$("#f").requestSubmit()}};
+ $("#aib").onclick=()=>{aiOn=!aiOn;$("#aib").classList.toggle("on",aiOn);tx.focus()};
+ $("#f").onsubmit=e=>{e.preventDefault();const v=tx.value.trim();if(!v)return;const cid=Math.random().toString(36).slice(2);
+  addMsg({uid:ME.id,who:ME.name,kind:"user",text:v},cid);tx.value="";tx.style.height="auto";
+  send({t:"say",text:v,cid,ai:aiOn});aiOn=false;$("#aib").classList.remove("on");tx.focus()};
+ connect()}
+function hint(){const old=$("#hint");if(old)old.remove();const h=document.createElement("div");h.id="hint";h.textContent=R.n>1?T.group:T.solo;$("#log").before(h)}
+let outbox=[];
+function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));else{outbox.push(o);connect()}}
+function connect(){if(ws&&(ws.readyState===0||ws.readyState===1))return;
+ ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws/"+R.id+"?after="+lastId);
+ const me=ws;
+ me.onopen=()=>{retry=0;$("#conn").style.display="none";for(const o of outbox.splice(0))me.send(JSON.stringify(o));clearInterval(pingT);pingT=setInterval(()=>{if(me.readyState===1)me.send('{"t":"ping"}')},25000)};
+ me.onmessage=e=>{const d=JSON.parse(e.data);
+  if(d.t==="hello"){for(const m of d.msgs)addMsg(m);if(d.live)showLive(d.live);scroll(true)}
+  else if(d.t==="msg"){if(d.endLive)showLive(null);addMsg(d.m,d.cid);scroll()}
+  else if(d.t==="live"){showLive(d);scroll()}
+  else if(d.t==="typing"){$("#ty").textContent=d.who+" "+T.typing;clearTimeout(window.tyT);window.tyT=setTimeout(()=>$("#ty").textContent="",3000)}};
+ me.onclose=ev=>{clearInterval(pingT);if(ev.code===4000||!R||ws!==me)return;$("#conn").style.display="block";setTimeout(connect,Math.min(5000,400*Math.pow(2,retry++)))}}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&R&&$("#log"))connect()});
+let lastTyping=0;function typing(){if(Date.now()-lastTyping>2500&&ws&&ws.readyState===1){lastTyping=Date.now();ws.send('{"t":"typing"}')}}
+function scroll(force){const l=$("#log");if(!l)return;if(force||l.scrollHeight-l.scrollTop-l.clientHeight<200)l.scrollTop=l.scrollHeight}
+function bubble(m){const mine=m.uid===ME.id&&m.kind==="user";const sys=m.kind==="sys",ai=m.kind==="ai";
+ const pa=ai?'<div class="pa" style="background:none">'+STAR.replace('class="logo"','width="30" height="30"')+"</div>":'<div class="pa" style="background:'+color(m.uid||m.who)+'">'+esc([...String(m.who)][0]||"?")+"</div>";
+ return (mine||sys?"":pa)+'<div>'+(mine||sys?"":'<div class="who">'+esc(m.who)+"</div>")+'<div class="b">'+md(m.text)+"</div></div>"}
+function addMsg(m,cid){const log=$("#log");if(!log)return;
+ if(cid){const p=log.querySelector('[data-cid="'+cid+'"]');if(p){if(m.id){p.removeAttribute("data-cid");p.classList.remove("pending");lastId=Math.max(lastId,m.id);p.dataset.id=m.id}return}}
+ if(m.id&&log.querySelector('[data-id="'+m.id+'"]'))return;
+ const d=document.createElement("div");d.className="m"+(m.uid===ME.id&&m.kind==="user"?" me":"")+(m.kind==="ai"?" ai":"")+(m.kind==="sys"?" sys":"");
+ if(m.id){d.dataset.id=m.id;lastId=Math.max(lastId,m.id)}else{d.dataset.cid=cid;d.classList.add("pending")}
+ d.innerHTML=bubble(m);const lv=$("#live");if(lv)log.insertBefore(d,lv);else log.appendChild(d)}
+function showLive(x){let el=$("#live");if(!x){if(el)el.remove();live=null;return}live=x;
+ if(!el){el=document.createElement("div");el.id="live";el.className="m ai";$("#log").appendChild(el)}
+ el.innerHTML=bubble({kind:"ai",who:x.who,text:x.text||""}).replace(/<\/div><\/div>$/,'<span class="cur">▍</span></div></div>');$("#ty").textContent=""}
+async function invite(){const r=await api("/api/rooms/"+R.id+"/invite",{});if(!r.link)return;
+ const d=dialog('<b>'+esc(T.inviteH)+'</b><p style="color:var(--mut);font-size:14px">'+esc(T.inviteP)+'</p><div class="link">'+esc(r.link)+'</div>'+(navigator.share?'<button class="btn pri" id="sh">'+esc(T.share)+"</button>":"")+'<button class="btn" id="cp">'+esc(T.copy)+'</button><button class="btn" id="cl">'+esc(T.cancel)+"</button>");
+ if($("#sh"))$("#sh").onclick=async()=>{try{await navigator.share({title:"Hanbang · "+R.name,url:r.link})}catch(e){}};
+ $("#cp").onclick=async()=>{try{await navigator.clipboard.writeText(r.link);$("#cp").textContent=T.copied}catch(e){}};$("#cl").onclick=()=>d.close()}
+function menu(){const d=dialog('<b>'+esc(R.name)+'</b><button class="btn" id="m1">'+esc(T.rename)+'</button><a class="btn" href="/api/rooms/'+R.id+'/export" id="m2">'+esc(T.exportc)+'</a><button class="btn" id="m3" style="color:#c0392b">'+esc(T.leave)+'</button><button class="btn" id="m4">'+esc(T.cancel)+"</button>");
+ $("#m4").onclick=()=>d.close();
+ $("#m1").onclick=async()=>{const n=prompt(T.roomname,R.name);if(!n)return;const r=await api("/api/rooms/"+R.id+"/rename",{name:n});if(r.ok){R.name=r.name;$(".top h1").textContent=r.name;document.title=r.name}d.close()};
+ $("#m3").onclick=async()=>{if(!confirm(T.leaveQ))return;await api("/api/rooms/"+R.id+"/leave",{});d.close();if(ws)ws.close(4000);history.pushState(0,"","/");route()}}
+window.onpopstate=()=>{if(ws)ws.close(4000);route()};
+route();
+</script></body></html>
