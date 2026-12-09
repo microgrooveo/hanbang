@@ -116,7 +116,8 @@ export default {
       const had = await env.DB.prepare("SELECT 1 FROM members WHERE room_id = ? AND user_id = ?").bind(inv.room_id, user.id).first();
       if (!had) {
         await env.DB.prepare("INSERT OR IGNORE INTO members (room_id, user_id, joined) VALUES (?, ?, ?)").bind(inv.room_id, user.id, now()).run();
-        await stub(env, inv.room_id).fetch("https://room/system", { method: "POST", body: JSON.stringify({ text: `${user.name} joined` }) });
+        const ko = /^ko/i.test(req.headers.get("accept-language") || "");
+        await stub(env, inv.room_id).fetch("https://room/system", { method: "POST", body: JSON.stringify({ text: ko ? `${user.name}님이 들어왔어요` : `${user.name} joined` }) });
       }
       return new Response(null, { status: 303, headers: { location: `/r/${inv.room_id}` } });
     }
